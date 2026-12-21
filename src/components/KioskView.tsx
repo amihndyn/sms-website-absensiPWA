@@ -18,6 +18,7 @@ import { analyzeFaceFrame, averageDescriptors, checkLivenessAcrossSamples, match
 import { findAuthorizedOfflineToken } from '../lib/offlineDb';
 import { isValidQrTokenFormat, sha256Hex } from '../lib/crypto';
 import { formatIndonesianDateLong, getJakartaTimeFull } from '../lib/time';
+import { QrCardModal } from './QrCardModal';
 import type {
   AttendanceMethod,
   AttendanceSchedule,
@@ -52,7 +53,7 @@ interface Props {
   onGoToDashboard?: () => void;
 }
 
-type ActiveModal = 'none' | 'face' | 'qr' | 'manual';
+type ActiveModal = 'none' | 'face' | 'qr' | 'manual' | 'qr_list';
 
 export const KioskView: React.FC<Props> = ({
   students,
@@ -86,20 +87,31 @@ export const KioskView: React.FC<Props> = ({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const rafRef = useRef<number | null>(null);
+  const modalRef = useRef<ActiveModal>('none');
   const [cameraError, setCameraError] = useState('');
   const [cameraReady, setCameraReady] = useState(false);
 
-  // Face Recognition live state
+  // Face Recognition live state (ref-gated to prevent mobile jitter/re-renders)
   const [faceStatus, setFaceStatus] = useState('Arahkan wajah ke tengah bingkai kamera...');
   const [faceQuality, setFaceQuality] = useState(0);
   const [faceDetected, setFaceDetected] = useState(false);
   const [livenessProgress, setLivenessProgress] = useState(0);
   const samplesRef = useRef<number[][]>([]);
   const scanBusyRef = useRef(false);
+  const lastFaceStatusRef = useRef('Arahkan wajah ke tengah bingkai kamera...');
+  const lastFaceQualityRef = useRef(0);
+  const lastFaceDetectedRef = useRef(false);
+  const lastLivenessRef = useRef(0);
 
-  // QR manual token fallback
+  // QR manual token fallback & card viewer
   const [tokenInput, setTokenInput] = useState('');
   const [qrStatus, setQrStatus] = useState('Arahkan Kartu QR Siswa ke kamera perangkat.');
+  const [qrSearch, setQrSearch] = useState('');
+  const [previewQrStudent, setPreviewQrStudent] = useState<Student | null>(null);
+
+  useEffect(() => {
+    modalRef.current = modal;
+  }, [modal]);
 
   useEffect(() => {
     const id = setInterval(() => setNow(new Date()), 1000);
@@ -123,15 +135,27 @@ export const KioskView: React.FC<Props> = ({
     return () => stopCamera();
   }, []);
 
+  // Attach MediaStream cleanly AFTER the <video> element mounts inside modal
+  useEffect(() => {
+    if ((modal === 'face' || modal === 'qr') && cameraReady && videoRef.current && streamRef.current) {
+      if (videoRef.current.srcObject !== streamRef.current) {
+        videoRef.current.srcObject = streamRef.current;
+      }
+      videoRef.current.play().catch(() => {});
+    }
+  }, [modal, cameraReady]);
+
   const closeModal = () => {
+    modalRef.current = 'none';
     stopCamera();
     setModal('none');
     setCameraError('');
     setLivenessProgress(0);
+    lastLivenessRef.current = 0;
     samplesRef.current = [];
   };
 
-  const startCamera = async (facingMode: 'user' | 'environment') => {
+  const startCamera = async (facingMode: 'user' | 'environment', expectedModal: ActiveModal) => {
     stopCamera();
     setCameraError('');
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
@@ -143,76 +167,116 @@ export const KioskView: React.FC<Props> = ({
         video: { facingMode, width: { ideal: 640 }, height: { ideal: 480 } },
         audio: false,
       });
+      if (modalRef.current !== expectedModal) {
+        stream.getTracks().forEach((t) => t.stop());
+        return false;
+      }
       streamRef.current = stream;
+      setCameraReady(true);
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
-        await videoRef.current.play();
+        videoRef.current.play().catch(() => {});
       }
-      setCameraReady(true);
       return true;
     } catch {
-      setCameraError('Izin kamera ditolak atau kamera sedang digunakan aplikasi lain. Gunakan QR upload atau Bantuan Petugas.');
+      if (modalRef.current === expectedModal) {
+        setCameraError(
+          'Izin kamera ditolak atau kamera sedang digunakan aplikasi lain. Gunakan unggah gambar QR atau Bantuan Petugas.'
+        );
+      }
       return false;
     }
   };
 
   const handleOpenFace = async () => {
+    stopCamera();
+    modalRef.current = 'face';
     setModal('face');
-    setFaceStatus('Mempersiapkan kamera dan memeriksa persetujuan biometrik...');
+    setCameraError('');
     samplesRef.current = [];
     setLivenessProgress(0);
     setFaceDetected(false);
+    setFaceQuality(0);
+    lastFaceDetectedRef.current = false;
+    lastFaceQualityRef.current = 0;
+    lastLivenessRef.current = 0;
+    const initMsg = 'Mempersiapkan kamera dan memeriksa persetujuan biometrik...';
+    lastFaceStatusRef.current = initMsg;
+    setFaceStatus(initMsg);
 
     const consentedTemplates = faceTemplates.filter((tpl) => {
       const st = students.find((s) => s.id === tpl.studentId);
       return st && st.status === 'Aktif' && st.biometricConsent === 'granted';
     });
 
-    if (!isOnline && consentedTemplates.length === 0) {
+    if (consentedTemplates.length === 0) {
       setCameraError(
-        'Mode offline aktif dan template wajah lokal belum tersedia dengan persetujuan biometrik. Silakan gunakan Scan QR Code atau Bantuan Petugas.'
+        'Belum ada template wajah siswa terdaftar dengan persetujuan biometrik. Daftarkan wajah terlebih dahulu di menu Biometrik & QR, atau gunakan Scan QR Code / Bantuan Petugas.'
       );
       return;
     }
 
-    const ok = await startCamera('user');
+    const ok = await startCamera('user', 'face');
     if (!ok) return;
 
-    const tick = async () => {
-      if (!videoRef.current || !canvasRef.current || scanBusyRef.current) {
+    const updateFaceUi = (detected: boolean, quality: number, reason: string, prog?: number) => {
+      if (detected !== lastFaceDetectedRef.current) {
+        lastFaceDetectedRef.current = detected;
+        setFaceDetected(detected);
+      }
+      const roundedQ = Math.round(quality / 5) * 5;
+      if (roundedQ !== lastFaceQualityRef.current) {
+        lastFaceQualityRef.current = roundedQ;
+        setFaceQuality(roundedQ);
+      }
+      if (reason !== lastFaceStatusRef.current) {
+        lastFaceStatusRef.current = reason;
+        setFaceStatus(reason);
+      }
+      if (typeof prog === 'number' && prog !== lastLivenessRef.current) {
+        lastLivenessRef.current = prog;
+        setLivenessProgress(prog);
+      }
+    };
+
+    let lastTickMs = 0;
+    const tick = async (ts: number) => {
+      if (modalRef.current !== 'face') return;
+      if (ts - lastTickMs < 220) {
         rafRef.current = requestAnimationFrame(tick);
         return;
       }
-      const res = analyzeFaceFrame(videoRef.current, canvasRef.current);
-      setFaceDetected(res.detected);
-      setFaceQuality(res.qualityScore);
-      setFaceStatus(res.reason);
+      lastTickMs = ts;
+
+      const video = videoRef.current;
+      const canvas = canvasRef.current;
+      if (!video || !canvas || video.readyState < 2 || scanBusyRef.current) {
+        rafRef.current = requestAnimationFrame(tick);
+        return;
+      }
+
+      const res = analyzeFaceFrame(video, canvas);
 
       if (res.detected && res.centered && res.qualityScore >= 42) {
         samplesRef.current.push(res.descriptor);
         if (samplesRef.current.length > 6) samplesRef.current.shift();
         const prog = Math.min(100, Math.round((samplesRef.current.length / 5) * 100));
-        setLivenessProgress(prog);
+        updateFaceUi(res.detected, res.qualityScore, 'Tahan posisi wajah sebentar...', prog);
 
         if (samplesRef.current.length >= 5) {
           scanBusyRef.current = true;
           const requireLiveness = settings.requireLiveness !== false;
           const liveCheck = checkLivenessAcrossSamples(samplesRef.current);
           if (requireLiveness && !liveCheck.passed) {
-            setFaceStatus('Liveness belum terverifikasi. Gerakkan wajah sedikit lalu tahan.');
             samplesRef.current = [];
-            setLivenessProgress(0);
+            updateFaceUi(
+              res.detected,
+              res.qualityScore,
+              'Gerakkan wajah sedikit untuk verifikasi keaslian.',
+              0
+            );
             scanBusyRef.current = false;
             rafRef.current = requestAnimationFrame(tick);
-            return;
-          }
-
-          if (consentedTemplates.length === 0) {
-            setFaceStatus('Belum ada template wajah siswa terdaftar dengan persetujuan biometrik.');
-            setCameraError(
-              'Tidak ditemukan template biometrik aktif. Daftarkan wajah pada menu Biometrik & QR atau gunakan Scan QR Code.'
-            );
-            stopCamera();
             return;
           }
 
@@ -239,17 +303,23 @@ export const KioskView: React.FC<Props> = ({
               return;
             }
           } else {
-            setFaceStatus(
-              `Wajah belum cocok (skor ${Math.round(matched.score * 100)}% < ${Math.round(threshold * 100)}%). Coba lagi atau beralih ke QR Code.`
-            );
             samplesRef.current = [];
-            setLivenessProgress(0);
+            updateFaceUi(
+              res.detected,
+              res.qualityScore,
+              `Wajah belum cocok (${Math.round(matched.score * 100)}% < ${Math.round(threshold * 100)}%). Coba lagi atau gunakan QR.`,
+              0
+            );
             scanBusyRef.current = false;
           }
         }
+      } else {
+        updateFaceUi(res.detected, res.qualityScore, res.reason);
       }
 
-      rafRef.current = requestAnimationFrame(tick);
+      if (modalRef.current === 'face') {
+        rafRef.current = requestAnimationFrame(tick);
+      }
     };
     rafRef.current = requestAnimationFrame(tick);
   };
@@ -317,34 +387,46 @@ export const KioskView: React.FC<Props> = ({
   };
 
   const handleOpenQr = async () => {
+    stopCamera();
+    modalRef.current = 'qr';
     setModal('qr');
+    setCameraError('');
     setQrStatus('Arahkan Kartu QR Siswa ke kamera perangkat.');
-    const ok = await startCamera('environment');
+    const ok = await startCamera('environment', 'qr');
     if (!ok) return;
 
-    const tick = () => {
-      if (!videoRef.current || !canvasRef.current || scanBusyRef.current) {
+    let lastQrTick = 0;
+    const tick = (ts: number) => {
+      if (modalRef.current !== 'qr') return;
+      if (ts - lastQrTick < 160) {
         rafRef.current = requestAnimationFrame(tick);
         return;
       }
+      lastQrTick = ts;
+
       const video = videoRef.current;
       const canvas = canvasRef.current;
-      if (video.readyState >= 2) {
-        canvas.width = video.videoWidth || 480;
-        canvas.height = video.videoHeight || 360;
-        const ctx = canvas.getContext('2d', { willReadFrequently: true });
-        if (ctx) {
-          ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-          const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
-          const decoded = jsQR(img.data, img.width, img.height, { inversionAttempts: 'dontInvert' });
-          if (decoded?.data) {
-            scanBusyRef.current = true;
-            setQrStatus('QR terdeteksi, memvalidasi token...');
-            resolveAndSubmitQr(decoded.data).finally(() => {
-              scanBusyRef.current = false;
-            });
-            return;
-          }
+      if (!video || !canvas || video.readyState < 2 || scanBusyRef.current) {
+        rafRef.current = requestAnimationFrame(tick);
+        return;
+      }
+      canvas.width = video.videoWidth || 480;
+      canvas.height = video.videoHeight || 360;
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      if (ctx) {
+        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+        const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        const decoded = jsQR(img.data, img.width, img.height, { inversionAttempts: 'dontInvert' });
+        if (decoded?.data) {
+          scanBusyRef.current = true;
+          setQrStatus('QR terdeteksi, memvalidasi token...');
+          resolveAndSubmitQr(decoded.data).finally(() => {
+            scanBusyRef.current = false;
+            if (modalRef.current === 'qr') {
+              rafRef.current = requestAnimationFrame(tick);
+            }
+          });
+          return;
         }
       }
       rafRef.current = requestAnimationFrame(tick);
@@ -391,6 +473,19 @@ export const KioskView: React.FC<Props> = ({
       )
       .slice(0, 12);
   }, [students, search]);
+
+  const qrDirectoryStudents = useMemo(() => {
+    const q = qrSearch.trim().toLowerCase();
+    return students
+      .filter((s) => s.status === 'Aktif')
+      .filter(
+        (s) =>
+          !q ||
+          s.fullName.toLowerCase().includes(q) ||
+          s.nis.toLowerCase().includes(q) ||
+          s.className.toLowerCase().includes(q)
+      );
+  }, [students, qrSearch]);
 
   const handleManualPick = async (student: Student) => {
     setSubmitting(true);
@@ -570,15 +665,28 @@ export const KioskView: React.FC<Props> = ({
               </strong>
             </p>
           </div>
-          {onGoToDashboard && (
+          <div className="flex items-center gap-3">
             <button
               type="button"
-              onClick={onGoToDashboard}
-              className="text-xs font-medium text-[#243B64] hover:underline whitespace-nowrap cursor-pointer"
+              onClick={() => {
+                stopCamera();
+                setModal('qr_list');
+              }}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-[#937238] hover:text-[#243B64] hover:underline whitespace-nowrap cursor-pointer"
             >
-              Buka Dashboard
+              <QrCode className="h-3.5 w-3.5" />
+              <span>Kartu QR Siswa</span>
             </button>
-          )}
+            {onGoToDashboard && (
+              <button
+                type="button"
+                onClick={onGoToDashboard}
+                className="text-xs font-medium text-[#243B64] hover:underline whitespace-nowrap cursor-pointer"
+              >
+                Buka Dashboard
+              </button>
+            )}
+          </div>
         </div>
 
         <div
@@ -701,7 +809,7 @@ export const KioskView: React.FC<Props> = ({
           onClick={closeModal}
         >
           <div
-            className="w-full max-w-lg rounded-xl bg-white border border-[#E2E5EA] overflow-hidden animate-fade-in"
+            className="w-full max-w-lg max-h-[92vh] overflow-y-auto rounded-xl bg-white border border-[#E2E5EA] animate-fade-in"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between px-5 py-4 border-b border-[#E2E5EA]">
@@ -722,9 +830,10 @@ export const KioskView: React.FC<Props> = ({
             </div>
 
             <div className="p-5 space-y-4">
-              <div className="relative aspect-[4/3] rounded-xl overflow-hidden bg-[#1B2D4D]">
+              <div className="relative aspect-[4/3] max-h-[44vh] w-full rounded-xl overflow-hidden bg-[#1B2D4D]">
                 <video
                   ref={videoRef}
+                  autoPlay
                   playsInline
                   muted
                   className="h-full w-full object-cover scale-x-[-1]"
@@ -732,7 +841,7 @@ export const KioskView: React.FC<Props> = ({
                 {cameraReady && (
                   <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
                     <div
-                      className={`h-52 w-44 rounded-[48%] border-2 transition-colors ${
+                      className={`h-44 w-36 sm:h-52 sm:w-44 rounded-[48%] border-2 transition-colors duration-200 ${
                         faceDetected ? 'border-[#C6A66B]' : 'border-white/60'
                       }`}
                     />
@@ -747,20 +856,20 @@ export const KioskView: React.FC<Props> = ({
               </div>
 
               {cameraError ? (
-                <div className="rounded-lg border border-[#9E3A3A]/40 bg-[#F8ECEC] p-3.5 text-xs text-[#9E3A3A]">
+                <div className="rounded-lg border border-[#9E3A3A]/40 bg-[#F8ECEC] p-3.5 text-xs text-[#9E3A3A] leading-relaxed">
                   {cameraError}
                 </div>
               ) : (
                 <div className="space-y-2">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="text-[#30343B] font-medium">{faceStatus}</span>
-                    <span className="font-mono text-[#243B64] tabular-nums">
+                  <div className="flex items-center justify-between gap-3 text-xs min-h-[40px]">
+                    <span className="text-[#30343B] font-medium leading-snug">{faceStatus}</span>
+                    <span className="font-mono text-[#243B64] tabular-nums shrink-0">
                       Kualitas {faceQuality}%
                     </span>
                   </div>
                   <div className="h-2 rounded-full bg-[#F2F3F5] overflow-hidden">
                     <div
-                      className="h-full bg-[#243B64] transition-all duration-150"
+                      className="h-full bg-[#243B64] transition-[width] duration-200"
                       style={{ width: `${livenessProgress}%` }}
                     />
                   </div>
@@ -801,7 +910,7 @@ export const KioskView: React.FC<Props> = ({
           onClick={closeModal}
         >
           <div
-            className="w-full max-w-lg rounded-xl bg-white border border-[#E2E5EA] overflow-hidden animate-fade-in"
+            className="w-full max-w-lg max-h-[92vh] overflow-y-auto rounded-xl bg-white border border-[#E2E5EA] animate-fade-in"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between px-5 py-4 border-b border-[#E2E5EA]">
@@ -822,11 +931,17 @@ export const KioskView: React.FC<Props> = ({
             </div>
 
             <div className="p-5 space-y-4">
-              <div className="relative aspect-[4/3] rounded-xl overflow-hidden bg-[#1B2D4D]">
-                <video ref={videoRef} playsInline muted className="h-full w-full object-cover" />
+              <div className="relative aspect-[4/3] max-h-[40vh] w-full rounded-xl overflow-hidden bg-[#1B2D4D]">
+                <video ref={videoRef} autoPlay playsInline muted className="h-full w-full object-cover" />
                 {cameraReady && (
                   <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-                    <div className="h-48 w-48 rounded-xl border-2 border-[#C6A66B]" />
+                    <div className="h-44 w-44 rounded-xl border-2 border-[#C6A66B]" />
+                  </div>
+                )}
+                {!cameraReady && !cameraError && (
+                  <div className="absolute inset-0 flex flex-col items-center justify-center text-white/85 text-xs gap-2">
+                    <QrCode className="h-7 w-7 text-[#C6A66B]" />
+                    <span>Mengaktifkan kamera...</span>
                   </div>
                 )}
               </div>
@@ -837,15 +952,28 @@ export const KioskView: React.FC<Props> = ({
                 </div>
               )}
 
-              <p className="text-xs text-[#30343B]">{qrStatus}</p>
+              <p className="text-xs text-[#30343B] min-h-[20px]">{qrStatus}</p>
 
-              {/* Upload QR Image & Manual Token Fallback */}
+              {/* Upload QR Image, View Student Cards & Manual Token Fallback */}
               <div className="pt-3 border-t border-[#E2E5EA] space-y-3">
-                <label className="flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg border border-[#E2E5EA] bg-[#F2F3F5]/60 text-xs font-medium text-[#243B64] hover:bg-[#F2F3F5] cursor-pointer">
-                  <Upload className="h-3.5 w-3.5" />
-                  <span>Unggah Gambar Kartu QR</span>
-                  <input type="file" accept="image/*" onChange={handleQrFileUpload} className="hidden" />
-                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <label className="flex items-center justify-center gap-2 px-3 py-2.5 rounded-lg border border-[#E2E5EA] bg-[#F2F3F5]/60 text-xs font-medium text-[#243B64] hover:bg-[#F2F3F5] cursor-pointer">
+                    <Upload className="h-3.5 w-3.5 shrink-0" />
+                    <span>Unggah Gambar QR</span>
+                    <input type="file" accept="image/*" onChange={handleQrFileUpload} className="hidden" />
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      stopCamera();
+                      setModal('qr_list');
+                    }}
+                    className="flex items-center justify-center gap-2 px-3 py-2.5 rounded-lg border border-[#C6A66B] bg-[#F7F1E4] text-xs font-medium text-[#243B64] hover:bg-[#EFE3CA] cursor-pointer"
+                  >
+                    <QrCode className="h-3.5 w-3.5 shrink-0" />
+                    <span>Lihat Kartu QR Siswa</span>
+                  </button>
+                </div>
 
                 <form
                   onSubmit={(e) => {
@@ -859,7 +987,7 @@ export const KioskView: React.FC<Props> = ({
                     value={tokenInput}
                     onChange={(e) => setTokenInput(e.target.value)}
                     placeholder="Atau ketik token: AIX1.XXXX.XXXX"
-                    className="flex-1 px-3 py-2 rounded-lg border border-[#E2E5EA] text-xs font-mono focus:outline-none focus:border-[#243B64]"
+                    className="flex-1 min-w-0 px-3 py-2 rounded-lg border border-[#E2E5EA] text-xs font-mono focus:outline-none focus:border-[#243B64]"
                   />
                   <button
                     type="submit"
@@ -954,6 +1082,113 @@ export const KioskView: React.FC<Props> = ({
             </div>
           </div>
         </div>
+      )}
+      {/* Student QR Code Directory Modal */}
+      {modal === 'qr_list' && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#243B64]/60 backdrop-blur-xs p-4"
+          onClick={closeModal}
+        >
+          <div
+            className="w-full max-w-lg max-h-[90vh] flex flex-col rounded-xl bg-white border border-[#E2E5EA] overflow-hidden animate-fade-in"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between px-5 py-4 border-b border-[#E2E5EA] shrink-0">
+              <div>
+                <h3 className="text-base font-semibold text-[#243B64]">Daftar Kartu QR Siswa</h3>
+                <p className="text-xs text-[#5F6672]">
+                  Tampilkan kartu QR untuk dipindai, diunduh, atau gunakan langsung token siswa.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={closeModal}
+                className="p-2 rounded-lg text-[#5F6672] hover:bg-[#F2F3F5] cursor-pointer"
+                aria-label="Tutup daftar kartu QR"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-3 overflow-y-auto">
+              <div className="relative">
+                <Search className="h-4 w-4 text-[#5F6672] absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={qrSearch}
+                  onChange={(e) => setQrSearch(e.target.value)}
+                  placeholder="Cari nama siswa, NIS, atau kelas..."
+                  className="w-full pl-9 pr-3 py-2.5 rounded-lg border border-[#E2E5EA] text-sm focus:outline-none focus:border-[#243B64]"
+                />
+              </div>
+
+              {qrDirectoryStudents.length === 0 ? (
+                <div className="rounded-lg border border-[#E2E5EA] bg-[#F5F0E6]/60 p-5 text-center text-xs text-[#5F6672]">
+                  Belum ada data siswa aktif yang termuat. Pastikan Anda sudah masuk dan menginisialisasi data sekolah pada menu Pengaturan.
+                </div>
+              ) : (
+                <div className="max-h-80 overflow-y-auto divide-y divide-[#E2E5EA] border border-[#E2E5EA] rounded-lg">
+                  {qrDirectoryStudents.map((s) => {
+                    const tok = qrTokens.find((t) => t.studentId === s.id && t.isActive) || null;
+                    return (
+                      <div
+                        key={s.id}
+                        className="flex items-center justify-between gap-3 px-4 py-3 hover:bg-[#F5F0E6]/50"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-sm font-medium text-[#243B64] truncate">{s.fullName}</p>
+                          <p className="text-xs text-[#5F6672] tabular-nums">
+                            Kelas {s.className} · NIS {s.nis}
+                          </p>
+                          <p className="text-[11px] font-mono text-[#937238] truncate mt-0.5">
+                            {tok ? tok.token : 'Token QR belum diterbitkan'}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => setPreviewQrStudent(s)}
+                            className="px-2.5 py-1.5 rounded-lg border border-[#243B64] text-[#243B64] text-[11px] font-medium hover:bg-[#E9EEF5] cursor-pointer whitespace-nowrap"
+                          >
+                            Kartu
+                          </button>
+                          {tok && (
+                            <button
+                              type="button"
+                              disabled={submitting}
+                              onClick={() => resolveAndSubmitQr(tok.token)}
+                              className="px-2.5 py-1.5 rounded-lg bg-[#243B64] text-white text-[11px] font-medium hover:bg-[#1B2D4D] cursor-pointer whitespace-nowrap disabled:opacity-40"
+                            >
+                              Pakai
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              <div className="pt-2 border-t border-[#E2E5EA] flex justify-end">
+                <button
+                  type="button"
+                  onClick={handleOpenQr}
+                  className="px-4 py-2 rounded-lg border border-[#C6A66B] bg-[#F7F1E4] text-[#243B64] text-xs font-medium hover:bg-[#EFE3CA] cursor-pointer"
+                >
+                  Kembali ke Kamera Scanner
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {previewQrStudent && (
+        <QrCardModal
+          student={previewQrStudent}
+          qrToken={qrTokens.find((t) => t.studentId === previewQrStudent.id && t.isActive) || null}
+          onClose={() => setPreviewQrStudent(null)}
+        />
       )}
     </div>
   );

@@ -37,20 +37,35 @@ export const BiometricsView: React.FC<Props> = ({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const samplesRef = useRef<number[][]>([]);
+  const activeRef = useRef(false);
   const [camError, setCamError] = useState('');
+  const [camReady, setCamReady] = useState(false);
 
   const stopCam = () => {
+    activeRef.current = false;
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((t) => t.stop());
       streamRef.current = null;
     }
+    setCamReady(false);
   };
 
   useEffect(() => () => stopCam(), []);
 
+  useEffect(() => {
+    if (enrollingStudent && camReady && videoRef.current && streamRef.current) {
+      if (videoRef.current.srcObject !== streamRef.current) {
+        videoRef.current.srcObject = streamRef.current;
+      }
+      videoRef.current.play().catch(() => {});
+    }
+  }, [enrollingStudent, camReady]);
+
   const openEnroll = async (s: Student) => {
     const consent = consents.find((c) => c.studentId === s.id);
     if (!consent || consent.status !== 'granted') return;
+    stopCam();
+    activeRef.current = true;
     setEnrollingStudent(s);
     setCamError('');
     samplesRef.current = [];
@@ -62,10 +77,15 @@ export const BiometricsView: React.FC<Props> = ({
         video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
         audio: false,
       });
+      if (!activeRef.current) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
       streamRef.current = stream;
+      setCamReady(true);
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
-        await videoRef.current.play();
+        videoRef.current.play().catch(() => {});
       }
       setCaptureMsg('Ambil 3 sampel wajah berkualitas baik.');
     } catch {
@@ -268,7 +288,7 @@ export const BiometricsView: React.FC<Props> = ({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md bg-white rounded-xl border border-[#E2E5EA] overflow-hidden animate-fade-in"
+            className="w-full max-w-md max-h-[92vh] overflow-y-auto bg-white rounded-xl border border-[#E2E5EA] animate-fade-in"
           >
             <div className="flex items-center justify-between px-5 py-4 border-b border-[#E2E5EA]">
               <div>
@@ -287,18 +307,30 @@ export const BiometricsView: React.FC<Props> = ({
               </button>
             </div>
             <div className="p-5 space-y-4">
-              <div className="relative aspect-[4/3] rounded-xl overflow-hidden bg-[#1B2D4D]">
-                <video ref={videoRef} playsInline muted className="h-full w-full object-cover scale-x-[-1]" />
+              <div className="relative aspect-[4/3] max-h-[44vh] w-full rounded-xl overflow-hidden bg-[#1B2D4D]">
+                <video
+                  ref={videoRef}
+                  autoPlay
+                  playsInline
+                  muted
+                  className="h-full w-full object-cover scale-x-[-1]"
+                />
                 <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-                  <div className="h-48 w-40 rounded-[48%] border-2 border-[#C6A66B]" />
+                  <div className="h-44 w-36 rounded-[48%] border-2 border-[#C6A66B]" />
                 </div>
+                {!camReady && !camError && (
+                  <div className="absolute inset-0 flex flex-col items-center justify-center text-white/85 text-xs gap-2">
+                    <Camera className="h-6 w-6 text-[#C6A66B]" />
+                    <span>Mengaktifkan kamera...</span>
+                  </div>
+                )}
               </div>
               {camError ? (
                 <p className="text-xs text-[#9E3A3A] bg-[#F8ECEC] p-3 rounded-lg">{camError}</p>
               ) : (
-                <div className="flex items-center justify-between text-xs">
-                  <span className="text-[#30343B]">{captureMsg}</span>
-                  <span className="font-mono text-[#243B64] tabular-nums">{quality}%</span>
+                <div className="flex items-center justify-between gap-3 text-xs min-h-[36px]">
+                  <span className="text-[#30343B] leading-snug">{captureMsg}</span>
+                  <span className="font-mono text-[#243B64] tabular-nums shrink-0">{quality}%</span>
                 </div>
               )}
               <button
