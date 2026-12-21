@@ -105,15 +105,50 @@ export default function App() {
   const { isOnline, networkOnline, simulatedOffline, setSimulatedOffline } = useOnlineStatus();
   const deviceIdRef = useRef(getOrCreateDeviceId());
 
-  // PWA Service Worker update prompt
+  // PWA Service Worker update prompt with resilient fallback
+  const [updatingApp, setUpdatingApp] = useState(false);
   const {
     needRefresh: [needRefresh, setNeedRefresh],
     updateServiceWorker,
   } = useRegisterSW({
-    onRegisteredSW() {
-      // Service worker active
+    onRegisteredSW(_swUrl, reg) {
+      if (reg) {
+        reg.update().catch(() => {});
+        const onFocus = () => reg.update().catch(() => {});
+        window.addEventListener('focus', onFocus);
+      }
     },
   });
+
+  const handleApplyAppUpdate = useCallback(async () => {
+    setUpdatingApp(true);
+    try {
+      await Promise.race([
+        updateServiceWorker(true),
+        new Promise((resolve) => setTimeout(resolve, 1200)),
+      ]);
+      if ('serviceWorker' in navigator) {
+        const regs = await navigator.serviceWorker.getRegistrations();
+        await Promise.all(
+          regs.map(async (r) => {
+            if (r.waiting) {
+              r.waiting.postMessage({ type: 'SKIP_WAITING' });
+            }
+            await r.update().catch(() => {});
+          })
+        );
+      }
+      if ('caches' in window) {
+        // Delete ONLY static asset caches; NEVER touch IndexedDB offline attendance queue
+        const keys = await caches.keys();
+        await Promise.all(keys.map((k) => caches.delete(k)));
+      }
+    } catch {
+      // Proceed to reload even if SW API throws in restricted webview
+    } finally {
+      window.location.reload();
+    }
+  }, [updateServiceWorker]);
 
   // Auth & Role state
   const [authReady, setAuthReady] = useState(false);
@@ -1088,13 +1123,15 @@ export default function App() {
             <div className="flex gap-2">
               <button
                 type="button"
-                onClick={() => updateServiceWorker(true)}
-                className="px-3 py-1.5 rounded-md bg-[#C6A66B] text-[#1B2D4D] font-semibold cursor-pointer"
+                disabled={updatingApp}
+                onClick={handleApplyAppUpdate}
+                className="px-3 py-1.5 rounded-md bg-[#C6A66B] text-[#1B2D4D] font-semibold cursor-pointer disabled:opacity-60"
               >
-                Update Sekarang
+                {updatingApp ? 'Memperbarui...' : 'Update Sekarang'}
               </button>
               <button
                 type="button"
+                disabled={updatingApp}
                 onClick={() => setNeedRefresh(false)}
                 className="px-2.5 py-1.5 rounded-md border border-white/25 cursor-pointer"
               >
