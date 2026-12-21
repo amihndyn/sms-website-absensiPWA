@@ -1,0 +1,390 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "Akun pengguna aplikasi dengan peran RBAC",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 160 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "role": { "type": "string", "enum": ["admin", "operator", "guru", "orang_tua"] },
+        "phone": { "type": "string", "maxLength": 32 },
+        "assignedClassId": { "type": "string", "maxLength": 128 },
+        "isActive": { "type": "boolean" },
+        "notifPush": { "type": "boolean" },
+        "notifEmail": { "type": "boolean" },
+        "notifWhatsapp": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "role", "isActive", "createdAt", "updatedAt"]
+    },
+    "Role": {
+      "title": "Role",
+      "description": "Definisi peran dan izin akses sistem",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "enum": ["admin", "operator", "guru", "orang_tua"] },
+        "name": { "type": "string", "maxLength": 80 },
+        "description": { "type": "string", "maxLength": 300 },
+        "permissions": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "name", "permissions"]
+    },
+    "AcademicYear": {
+      "title": "AcademicYear",
+      "description": "Tahun ajaran sekolah",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 40 },
+        "semester": { "type": "string", "enum": ["Ganjil", "Genap"] },
+        "startDate": { "type": "string", "maxLength": 20 },
+        "endDate": { "type": "string", "maxLength": 20 },
+        "isActive": { "type": "boolean" }
+      },
+      "required": ["id", "name", "semester", "startDate", "endDate", "isActive"]
+    },
+    "SchoolClass": {
+      "title": "SchoolClass",
+      "description": "Kelas dan wali kelas",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 40 },
+        "gradeLevel": { "type": "number" },
+        "academicYearId": { "type": "string", "maxLength": 128 },
+        "teacherId": { "type": "string", "maxLength": 128 },
+        "teacherName": { "type": "string", "maxLength": 120 },
+        "studentCount": { "type": "number" }
+      },
+      "required": ["id", "name", "gradeLevel", "academicYearId", "teacherName"]
+    },
+    "Teacher": {
+      "title": "Teacher",
+      "description": "Data guru dan wali kelas",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "nip": { "type": "string", "maxLength": 40 },
+        "fullName": { "type": "string", "maxLength": 120 },
+        "email": { "type": "string", "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "assignedClassId": { "type": "string", "maxLength": 128 },
+        "assignedClassName": { "type": "string", "maxLength": 40 },
+        "isActive": { "type": "boolean" }
+      },
+      "required": ["id", "nip", "fullName", "isActive"]
+    },
+    "Parent": {
+      "title": "Parent",
+      "description": "Profil orang tua atau wali siswa",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "userUid": { "type": "string", "maxLength": 128 },
+        "fullName": { "type": "string", "maxLength": 120 },
+        "whatsapp": { "type": "string", "maxLength": 32 },
+        "email": { "type": "string", "maxLength": 160 },
+        "relation": { "type": "string", "maxLength": 40 },
+        "studentIds": { "type": "array" }
+      },
+      "required": ["id", "fullName", "whatsapp"]
+    },
+    "Student": {
+      "title": "Student",
+      "description": "Data induk siswa",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "nis": { "type": "string", "maxLength": 32 },
+        "fullName": { "type": "string", "maxLength": 120 },
+        "gender": { "type": "string", "enum": ["L", "P"] },
+        "classId": { "type": "string", "maxLength": 128 },
+        "className": { "type": "string", "maxLength": 40 },
+        "academicYearId": { "type": "string", "maxLength": 128 },
+        "parentName": { "type": "string", "maxLength": 120 },
+        "parentWhatsapp": { "type": "string", "maxLength": 32 },
+        "parentUid": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["Aktif", "Arsip", "Lulus", "Pindah"] },
+        "faceRegistered": { "type": "boolean" },
+        "biometricConsent": { "type": "string", "enum": ["granted", "pending", "revoked", "none"] },
+        "qrRegistered": { "type": "boolean" },
+        "qrTokenId": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["id", "nis", "fullName", "gender", "classId", "className", "academicYearId", "parentName", "parentWhatsapp", "status", "faceRegistered", "qrRegistered"]
+    },
+    "AttendanceSchedule": {
+      "title": "AttendanceSchedule",
+      "description": "Jadwal jam masuk, batas terlambat, dan jam pulang",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 80 },
+        "academicYearId": { "type": "string", "maxLength": 128 },
+        "checkInStart": { "type": "string", "maxLength": 10 },
+        "checkInOnTimeEnd": { "type": "string", "maxLength": 10 },
+        "lateLimit": { "type": "string", "maxLength": 10 },
+        "checkOutStart": { "type": "string", "maxLength": 10 },
+        "checkOutEnd": { "type": "string", "maxLength": 10 },
+        "effectiveDays": { "type": "array" },
+        "isActive": { "type": "boolean" }
+      },
+      "required": ["id", "name", "checkInStart", "checkInOnTimeEnd", "lateLimit", "checkOutStart", "checkOutEnd", "effectiveDays", "isActive"]
+    },
+    "AttendanceRecord": {
+      "title": "AttendanceRecord",
+      "description": "Rekap kehadiran harian per siswa per tanggal",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 160 },
+        "studentId": { "type": "string", "maxLength": 128 },
+        "studentName": { "type": "string", "maxLength": 120 },
+        "nis": { "type": "string", "maxLength": 32 },
+        "classId": { "type": "string", "maxLength": 128 },
+        "className": { "type": "string", "maxLength": 40 },
+        "parentUid": { "type": "string", "maxLength": 128 },
+        "academicYearId": { "type": "string", "maxLength": 128 },
+        "date": { "type": "string", "maxLength": 16 },
+        "checkInTime": { "type": "string", "maxLength": 16 },
+        "checkOutTime": { "type": "string", "maxLength": 16 },
+        "checkInMethod": { "type": "string", "enum": ["face", "qr", "manual", "izin", "sakit", ""] },
+        "checkOutMethod": { "type": "string", "enum": ["face", "qr", "manual", ""] },
+        "status": { "type": "string", "enum": ["Hadir", "Terlambat", "Izin", "Sakit", "Alpa", "Pulang Lebih Awal"] },
+        "checkoutStatus": { "type": "string", "enum": ["Belum Absen Pulang", "Sudah Pulang", "Pulang Lebih Awal", "-"] },
+        "lateMinutes": { "type": "number" },
+        "deviceId": { "type": "string", "maxLength": 128 },
+        "syncStatus": { "type": "string", "enum": ["Synced", "Pending", "Needs Review"] },
+        "notes": { "type": "string", "maxLength": 300 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "studentId", "studentName", "nis", "classId", "className", "date", "status", "checkoutStatus", "syncStatus"]
+    },
+    "AttendanceTransaction": {
+      "title": "AttendanceTransaction",
+      "description": "Log transaksi absensi idempotent dengan UUID unik",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "idempotencyKey": { "type": "string", "maxLength": 128 },
+        "studentId": { "type": "string", "maxLength": 128 },
+        "studentName": { "type": "string", "maxLength": 120 },
+        "classId": { "type": "string", "maxLength": 128 },
+        "className": { "type": "string", "maxLength": 40 },
+        "parentUid": { "type": "string", "maxLength": 128 },
+        "date": { "type": "string", "maxLength": 16 },
+        "attendanceType": { "type": "string", "enum": ["check_in", "check_out", "correction"] },
+        "method": { "type": "string", "enum": ["face", "qr", "manual"] },
+        "deviceId": { "type": "string", "maxLength": 128 },
+        "deviceTimestamp": { "type": "string", "maxLength": 40 },
+        "serverTimestamp": { "type": "string", "maxLength": 40 },
+        "skewMinutes": { "type": "number" },
+        "confidenceScore": { "type": "number" },
+        "syncStatus": { "type": "string", "enum": ["Synced", "Needs Review", "Failed"] },
+        "conflictReason": { "type": "string", "maxLength": 300 },
+        "operatorUid": { "type": "string", "maxLength": 128 },
+        "notes": { "type": "string", "maxLength": 300 }
+      },
+      "required": ["id", "idempotencyKey", "studentId", "date", "attendanceType", "method", "deviceId", "deviceTimestamp", "syncStatus"]
+    },
+    "OfflineSyncLog": {
+      "title": "OfflineSyncLog",
+      "description": "Riwayat batch sinkronisasi perangkat offline",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "deviceId": { "type": "string", "maxLength": 128 },
+        "deviceName": { "type": "string", "maxLength": 120 },
+        "totalPending": { "type": "number" },
+        "syncedCount": { "type": "number" },
+        "failedCount": { "type": "number" },
+        "reviewCount": { "type": "number" },
+        "triggeredBy": { "type": "string", "maxLength": 60 },
+        "syncedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "deviceId", "syncedCount", "failedCount", "reviewCount", "syncedAt"]
+    },
+    "QrCode": {
+      "title": "QrCode",
+      "description": "Token QR Code aman bertanda tangan digital tanpa mengekspos NIS",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "studentId": { "type": "string", "maxLength": 128 },
+        "parentUid": { "type": "string", "maxLength": 128 },
+        "token": { "type": "string", "maxLength": 160 },
+        "tokenHash": { "type": "string", "maxLength": 128 },
+        "isActive": { "type": "boolean" },
+        "expiresAt": { "type": "string", "maxLength": 40 },
+        "issuedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "studentId", "token", "tokenHash", "isActive", "issuedAt"]
+    },
+    "FaceTemplate": {
+      "title": "FaceTemplate",
+      "description": "Vektor embedding wajah terenkripsi/terpisah dari data kehadiran",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "studentId": { "type": "string", "maxLength": 128 },
+        "descriptor": { "type": "array" },
+        "algorithmVersion": { "type": "string", "maxLength": 40 },
+        "sampleCount": { "type": "number" },
+        "qualityScore": { "type": "number" },
+        "consentId": { "type": "string", "maxLength": 128 },
+        "retentionUntil": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "studentId", "descriptor", "algorithmVersion", "consentId", "updatedAt"]
+    },
+    "BiometricConsent": {
+      "title": "BiometricConsent",
+      "description": "Persetujuan biometrik resmi orang tua/wali siswa",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "studentId": { "type": "string", "maxLength": 128 },
+        "studentName": { "type": "string", "maxLength": 120 },
+        "parentName": { "type": "string", "maxLength": 120 },
+        "parentUid": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["granted", "pending", "revoked"] },
+        "scope": { "type": "string", "maxLength": 200 },
+        "decidedAt": { "type": "string", "maxLength": 40 },
+        "retentionPolicy": { "type": "string", "maxLength": 120 }
+      },
+      "required": ["id", "studentId", "studentName", "parentName", "status", "decidedAt"]
+    },
+    "AttendanceDevice": {
+      "title": "AttendanceDevice",
+      "description": "Perangkat kiosk atau smartphone absensi terdaftar",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 120 },
+        "location": { "type": "string", "maxLength": 120 },
+        "deviceType": { "type": "string", "enum": ["Kiosk Tablet", "Smartphone Petugas", "Komputer Pos"] },
+        "isAuthorized": { "type": "boolean" },
+        "lastSyncAt": { "type": "string", "maxLength": 40 },
+        "pendingCount": { "type": "number" },
+        "appVersion": { "type": "string", "maxLength": 30 }
+      },
+      "required": ["id", "name", "location", "deviceType", "isAuthorized"]
+    },
+    "LeaveRequest": {
+      "title": "LeaveRequest",
+      "description": "Pengajuan izin atau sakit siswa",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "studentId": { "type": "string", "maxLength": 128 },
+        "studentName": { "type": "string", "maxLength": 120 },
+        "classId": { "type": "string", "maxLength": 128 },
+        "className": { "type": "string", "maxLength": 40 },
+        "parentUid": { "type": "string", "maxLength": 128 },
+        "parentName": { "type": "string", "maxLength": 120 },
+        "date": { "type": "string", "maxLength": 16 },
+        "category": { "type": "string", "enum": ["Sakit", "Izin keluarga", "Keperluan khusus", "Lainnya"] },
+        "reason": { "type": "string", "maxLength": 400 },
+        "notes": { "type": "string", "maxLength": 400 },
+        "attachmentName": { "type": "string", "maxLength": 160 },
+        "status": { "type": "string", "enum": ["Menunggu Persetujuan", "Disetujui", "Ditolak"] },
+        "reviewedBy": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "studentId", "studentName", "classId", "className", "date", "category", "reason", "status", "createdAt"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "Notifikasi kehadiran dan pengumuman",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "targetUid": { "type": "string", "maxLength": 128 },
+        "audience": { "type": "string", "enum": ["user", "staff", "all"] },
+        "title": { "type": "string", "maxLength": 140 },
+        "body": { "type": "string", "maxLength": 500 },
+        "type": { "type": "string", "enum": ["checkin", "checkout", "absent", "leave", "sync", "system"] },
+        "isRead": { "type": "boolean" },
+        "createdAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "audience", "title", "body", "type", "isRead", "createdAt"]
+    },
+    "Holiday": {
+      "title": "Holiday",
+      "description": "Hari libur dan kalender akademik",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "date": { "type": "string", "maxLength": 16 },
+        "name": { "type": "string", "maxLength": 120 },
+        "type": { "type": "string", "enum": ["Libur Nasional", "Cuti Bersama", "Libur Sekolah", "Kegiatan Sekolah"] },
+        "academicYearId": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["id", "date", "name", "type"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Catatan audit keamanan dan koreksi absensi",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "actorName": { "type": "string", "maxLength": 120 },
+        "actorRole": { "type": "string", "maxLength": 40 },
+        "action": { "type": "string", "maxLength": 120 },
+        "target": { "type": "string", "maxLength": 160 },
+        "detail": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "actorUid", "actorName", "action", "createdAt"]
+    },
+    "SystemSetting": {
+      "title": "SystemSetting",
+      "description": "Pengaturan metode absensi, PWA, dan kebijakan sistem",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "schoolName": { "type": "string", "maxLength": 120 },
+        "academicYearLabel": { "type": "string", "maxLength": 40 },
+        "enableFaceRecognition": { "type": "boolean" },
+        "enableQrCode": { "type": "boolean" },
+        "enableManualAssist": { "type": "boolean" },
+        "faceMatchThreshold": { "type": "number" },
+        "requireLiveness": { "type": "boolean" },
+        "maxOfflineSkewMinutes": { "type": "number" },
+        "offlineRetentionHours": { "type": "number" },
+        "whatsappEnabled": { "type": "boolean" },
+        "emailNotifEnabled": { "type": "boolean" },
+        "pwaVersion": { "type": "string", "maxLength": 30 },
+        "seeded": { "type": "boolean" },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "schoolName", "academicYearLabel", "enableFaceRecognition", "enableQrCode", "enableManualAssist"]
+    }
+  },
+  "firestore": {
+    "/admins/{uid}": { "schema": "User", "description": "Daftar UID admin terotorisasi" },
+    "/users/{uid}": { "schema": "User", "description": "Profil pengguna dan peran" },
+    "/roles/{roleId}": { "schema": "Role", "description": "Referensi peran RBAC" },
+    "/academic_years/{yearId}": { "schema": "AcademicYear", "description": "Tahun ajaran" },
+    "/classes/{classId}": { "schema": "SchoolClass", "description": "Data kelas" },
+    "/teachers/{teacherId}": { "schema": "Teacher", "description": "Data guru" },
+    "/parents/{parentId}": { "schema": "Parent", "description": "Data orang tua" },
+    "/students/{studentId}": { "schema": "Student", "description": "Data siswa" },
+    "/attendance_schedules/{scheduleId}": { "schema": "AttendanceSchedule", "description": "Jadwal absensi" },
+    "/attendance_records/{recordId}": { "schema": "AttendanceRecord", "description": "Rekap absensi harian" },
+    "/attendance_transactions/{txId}": { "schema": "AttendanceTransaction", "description": "Transaksi absensi idempotent" },
+    "/offline_sync_logs/{logId}": { "schema": "OfflineSyncLog", "description": "Log sinkronisasi offline" },
+    "/qr_codes/{qrId}": { "schema": "QrCode", "description": "Token QR Code aman" },
+    "/face_templates/{templateId}": { "schema": "FaceTemplate", "description": "Template biometrik wajah" },
+    "/biometric_consents/{consentId}": { "schema": "BiometricConsent", "description": "Persetujuan biometrik" },
+    "/attendance_devices/{deviceId}": { "schema": "AttendanceDevice", "description": "Perangkat absensi" },
+    "/leave_requests/{leaveId}": { "schema": "LeaveRequest", "description": "Pengajuan izin/sakit" },
+    "/notifications/{notifId}": { "schema": "Notification", "description": "Notifikasi" },
+    "/holidays/{holidayId}": { "schema": "Holiday", "description": "Hari libur" },
+    "/audit_logs/{auditId}": { "schema": "AuditLog", "description": "Audit log" },
+    "/system_settings/{settingId}": { "schema": "SystemSetting", "description": "Pengaturan sistem" }
+  }
+}

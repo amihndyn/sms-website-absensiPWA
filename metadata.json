@@ -1,0 +1,6 @@
+{
+  "name": "SD Islam Al Ikhlas - Absensi Digital",
+  "description": "Sistem Informasi Absensi Siswa Digital berbasis Progressive Web App (PWA) untuk SD Islam Al Ikhlas Tahun Ajaran 2027/2028 dengan dukungan online/offline, Face Recognition, QR Code, dan Portal Orang Tua.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,611 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isStr(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isOptStr(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerified() && request.auth.token.email == 'amihndyn@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || (
+        isVerified() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function getUserRole() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role;
+    }
+
+    function hasRole(r) {
+      return isVerified() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        getUserRole() == r;
+    }
+
+    function isOperator() {
+      return isAdmin() || hasRole('operator');
+    }
+
+    function isTeacher() {
+      return isAdmin() || hasRole('guru');
+    }
+
+    function isStaff() {
+      return isAdmin() || (
+        isVerified() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        getUserRole() in ['admin', 'operator', 'guru']
+      );
+    }
+
+    // Entity validation blueprints
+    function isValidUser(data) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'isActive', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'phone', 'assignedClassId', 'isActive', 'notifPush', 'notifEmail', 'notifWhatsapp', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && isStr(data.email, 3, 160)
+        && isStr(data.displayName, 1, 120)
+        && data.role in ['admin', 'operator', 'guru', 'orang_tua']
+        && data.isActive is bool
+        && isOptStr(data, 'phone', 32)
+        && isOptStr(data, 'assignedClassId', 128)
+        && (!('notifPush' in data) || data.notifPush is bool)
+        && (!('notifEmail' in data) || data.notifEmail is bool)
+        && (!('notifWhatsapp' in data) || data.notifWhatsapp is bool)
+        && isStr(data.createdAt, 1, 40)
+        && isStr(data.updatedAt, 1, 40);
+    }
+
+    function isValidRole(data) {
+      return data.keys().hasAll(['code', 'name', 'permissions'])
+        && data.keys().hasOnly(['code', 'name', 'description', 'permissions', 'updatedAt'])
+        && data.code in ['admin', 'operator', 'guru', 'orang_tua']
+        && isStr(data.name, 1, 80)
+        && isOptStr(data, 'description', 300)
+        && data.permissions is list && data.permissions.size() <= 30
+        && (data.permissions.size() == 0 || data.permissions[0] is string)
+        && isOptStr(data, 'updatedAt', 40);
+    }
+
+    function isValidAcademicYear(data) {
+      return data.keys().hasAll(['id', 'name', 'semester', 'startDate', 'endDate', 'isActive'])
+        && data.keys().hasOnly(['id', 'name', 'semester', 'startDate', 'endDate', 'isActive'])
+        && isValidId(data.id)
+        && isStr(data.name, 3, 40)
+        && data.semester in ['Ganjil', 'Genap']
+        && isStr(data.startDate, 8, 20)
+        && isStr(data.endDate, 8, 20)
+        && data.isActive is bool;
+    }
+
+    function isValidClass(data) {
+      return data.keys().hasAll(['id', 'name', 'gradeLevel', 'academicYearId', 'teacherName'])
+        && data.keys().hasOnly(['id', 'name', 'gradeLevel', 'academicYearId', 'teacherId', 'teacherName', 'studentCount'])
+        && isValidId(data.id)
+        && isStr(data.name, 1, 40)
+        && data.gradeLevel is number && data.gradeLevel >= 1 && data.gradeLevel <= 6
+        && isValidId(data.academicYearId)
+        && isOptStr(data, 'teacherId', 128)
+        && isStr(data.teacherName, 1, 120)
+        && (!('studentCount' in data) || (data.studentCount is number && data.studentCount >= 0 && data.studentCount <= 100));
+    }
+
+    function isValidTeacher(data) {
+      return data.keys().hasAll(['id', 'nip', 'fullName', 'isActive'])
+        && data.keys().hasOnly(['id', 'nip', 'fullName', 'email', 'phone', 'assignedClassId', 'assignedClassName', 'isActive'])
+        && isValidId(data.id)
+        && isStr(data.nip, 3, 40)
+        && isStr(data.fullName, 2, 120)
+        && isOptStr(data, 'email', 160)
+        && isOptStr(data, 'phone', 32)
+        && isOptStr(data, 'assignedClassId', 128)
+        && isOptStr(data, 'assignedClassName', 40)
+        && data.isActive is bool;
+    }
+
+    function isValidParent(data) {
+      return data.keys().hasAll(['id', 'fullName', 'whatsapp'])
+        && data.keys().hasOnly(['id', 'userUid', 'fullName', 'whatsapp', 'email', 'relation', 'studentIds'])
+        && isValidId(data.id)
+        && isOptStr(data, 'userUid', 128)
+        && isStr(data.fullName, 2, 120)
+        && isStr(data.whatsapp, 6, 32)
+        && isOptStr(data, 'email', 160)
+        && isOptStr(data, 'relation', 40)
+        && (!('studentIds' in data) || (data.studentIds is list && data.studentIds.size() <= 10 && (data.studentIds.size() == 0 || data.studentIds[0] is string)));
+    }
+
+    function isValidStudent(data) {
+      return data.keys().hasAll(['id', 'nis', 'fullName', 'gender', 'classId', 'className', 'academicYearId', 'parentName', 'parentWhatsapp', 'status', 'faceRegistered', 'qrRegistered'])
+        && data.keys().hasOnly(['id', 'nis', 'fullName', 'gender', 'classId', 'className', 'academicYearId', 'parentName', 'parentWhatsapp', 'parentUid', 'status', 'faceRegistered', 'biometricConsent', 'qrRegistered', 'qrTokenId'])
+        && isValidId(data.id)
+        && isStr(data.nis, 3, 32)
+        && isStr(data.fullName, 2, 120)
+        && data.gender in ['L', 'P']
+        && isValidId(data.classId)
+        && isStr(data.className, 1, 40)
+        && isValidId(data.academicYearId)
+        && isStr(data.parentName, 2, 120)
+        && isStr(data.parentWhatsapp, 6, 32)
+        && isOptStr(data, 'parentUid', 128)
+        && data.status in ['Aktif', 'Arsip', 'Lulus', 'Pindah']
+        && data.faceRegistered is bool
+        && (!('biometricConsent' in data) || data.biometricConsent in ['granted', 'pending', 'revoked', 'none'])
+        && data.qrRegistered is bool
+        && isOptStr(data, 'qrTokenId', 128);
+    }
+
+    function isValidSchedule(data) {
+      return data.keys().hasAll(['id', 'name', 'checkInStart', 'checkInOnTimeEnd', 'lateLimit', 'checkOutStart', 'checkOutEnd', 'effectiveDays', 'isActive'])
+        && data.keys().hasOnly(['id', 'name', 'academicYearId', 'checkInStart', 'checkInOnTimeEnd', 'lateLimit', 'checkOutStart', 'checkOutEnd', 'effectiveDays', 'isActive'])
+        && isValidId(data.id)
+        && isStr(data.name, 2, 80)
+        && isOptStr(data, 'academicYearId', 128)
+        && isStr(data.checkInStart, 4, 10)
+        && isStr(data.checkInOnTimeEnd, 4, 10)
+        && isStr(data.lateLimit, 4, 10)
+        && isStr(data.checkOutStart, 4, 10)
+        && isStr(data.checkOutEnd, 4, 10)
+        && data.effectiveDays is list && data.effectiveDays.size() <= 7
+        && (data.effectiveDays.size() == 0 || data.effectiveDays[0] is string)
+        && data.isActive is bool;
+    }
+
+    function isValidAttendanceRecord(data) {
+      return data.keys().hasAll(['id', 'studentId', 'studentName', 'nis', 'classId', 'className', 'date', 'status', 'checkoutStatus', 'syncStatus'])
+        && data.keys().hasOnly(['id', 'studentId', 'studentName', 'nis', 'classId', 'className', 'parentUid', 'academicYearId', 'date', 'checkInTime', 'checkOutTime', 'checkInMethod', 'checkOutMethod', 'status', 'checkoutStatus', 'lateMinutes', 'deviceId', 'syncStatus', 'notes', 'updatedAt'])
+        && isStr(data.id, 3, 160)
+        && isValidId(data.studentId)
+        && isStr(data.studentName, 1, 120)
+        && isStr(data.nis, 2, 32)
+        && isValidId(data.classId)
+        && isStr(data.className, 1, 40)
+        && isOptStr(data, 'parentUid', 128)
+        && isOptStr(data, 'academicYearId', 128)
+        && isStr(data.date, 8, 16)
+        && isOptStr(data, 'checkInTime', 16)
+        && isOptStr(data, 'checkOutTime', 16)
+        && (!('checkInMethod' in data) || data.checkInMethod in ['face', 'qr', 'manual', 'izin', 'sakit', ''])
+        && (!('checkOutMethod' in data) || data.checkOutMethod in ['face', 'qr', 'manual', ''])
+        && data.status in ['Hadir', 'Terlambat', 'Izin', 'Sakit', 'Alpa', 'Pulang Lebih Awal']
+        && data.checkoutStatus in ['Belum Absen Pulang', 'Sudah Pulang', 'Pulang Lebih Awal', '-']
+        && (!('lateMinutes' in data) || (data.lateMinutes is number && data.lateMinutes >= 0 && data.lateMinutes <= 600))
+        && isOptStr(data, 'deviceId', 128)
+        && data.syncStatus in ['Synced', 'Pending', 'Needs Review']
+        && isOptStr(data, 'notes', 300)
+        && isOptStr(data, 'updatedAt', 40);
+    }
+
+    function isValidTransaction(data) {
+      return data.keys().hasAll(['id', 'idempotencyKey', 'studentId', 'date', 'attendanceType', 'method', 'deviceId', 'deviceTimestamp', 'syncStatus'])
+        && data.keys().hasOnly(['id', 'idempotencyKey', 'studentId', 'studentName', 'classId', 'className', 'parentUid', 'date', 'attendanceType', 'method', 'deviceId', 'deviceTimestamp', 'serverTimestamp', 'skewMinutes', 'confidenceScore', 'syncStatus', 'conflictReason', 'operatorUid', 'notes'])
+        && isValidId(data.id)
+        && isValidId(data.idempotencyKey)
+        && isValidId(data.studentId)
+        && isOptStr(data, 'studentName', 120)
+        && isOptStr(data, 'classId', 128)
+        && isOptStr(data, 'className', 40)
+        && isOptStr(data, 'parentUid', 128)
+        && isStr(data.date, 8, 16)
+        && data.attendanceType in ['check_in', 'check_out', 'correction']
+        && data.method in ['face', 'qr', 'manual']
+        && isStr(data.deviceId, 2, 128)
+        && isStr(data.deviceTimestamp, 8, 40)
+        && isOptStr(data, 'serverTimestamp', 40)
+        && (!('skewMinutes' in data) || data.skewMinutes is number)
+        && (!('confidenceScore' in data) || (data.confidenceScore is number && data.confidenceScore >= 0 && data.confidenceScore <= 100))
+        && data.syncStatus in ['Synced', 'Needs Review', 'Failed']
+        && isOptStr(data, 'conflictReason', 300)
+        && isOptStr(data, 'operatorUid', 128)
+        && isOptStr(data, 'notes', 300);
+    }
+
+    function isValidSyncLog(data) {
+      return data.keys().hasAll(['id', 'deviceId', 'syncedCount', 'failedCount', 'reviewCount', 'syncedAt'])
+        && data.keys().hasOnly(['id', 'deviceId', 'deviceName', 'totalPending', 'syncedCount', 'failedCount', 'reviewCount', 'triggeredBy', 'syncedAt'])
+        && isValidId(data.id)
+        && isStr(data.deviceId, 2, 128)
+        && isOptStr(data, 'deviceName', 120)
+        && (!('totalPending' in data) || data.totalPending is number)
+        && data.syncedCount is number && data.syncedCount >= 0
+        && data.failedCount is number && data.failedCount >= 0
+        && data.reviewCount is number && data.reviewCount >= 0
+        && isOptStr(data, 'triggeredBy', 60)
+        && isStr(data.syncedAt, 8, 40);
+    }
+
+    function isValidQrCode(data) {
+      return data.keys().hasAll(['id', 'studentId', 'token', 'tokenHash', 'isActive', 'issuedAt'])
+        && data.keys().hasOnly(['id', 'studentId', 'parentUid', 'token', 'tokenHash', 'isActive', 'expiresAt', 'issuedAt'])
+        && isValidId(data.id)
+        && isValidId(data.studentId)
+        && isOptStr(data, 'parentUid', 128)
+        && isStr(data.token, 8, 160)
+        && isStr(data.tokenHash, 8, 128)
+        && data.isActive is bool
+        && isOptStr(data, 'expiresAt', 40)
+        && isStr(data.issuedAt, 8, 40);
+    }
+
+    function isValidFaceTemplate(data) {
+      return data.keys().hasAll(['id', 'studentId', 'descriptor', 'algorithmVersion', 'consentId', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'studentId', 'descriptor', 'algorithmVersion', 'sampleCount', 'qualityScore', 'consentId', 'retentionUntil', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.studentId)
+        && data.descriptor is list && data.descriptor.size() >= 16 && data.descriptor.size() <= 256
+        && data.descriptor[0] is number
+        && isStr(data.algorithmVersion, 2, 40)
+        && (!('sampleCount' in data) || data.sampleCount is number)
+        && (!('qualityScore' in data) || data.qualityScore is number)
+        && isValidId(data.consentId)
+        && isOptStr(data, 'retentionUntil', 40)
+        && isStr(data.updatedAt, 8, 40);
+    }
+
+    function isValidConsent(data) {
+      return data.keys().hasAll(['id', 'studentId', 'studentName', 'parentName', 'status', 'decidedAt'])
+        && data.keys().hasOnly(['id', 'studentId', 'studentName', 'parentName', 'parentUid', 'status', 'scope', 'decidedAt', 'retentionPolicy'])
+        && isValidId(data.id)
+        && isValidId(data.studentId)
+        && isStr(data.studentName, 1, 120)
+        && isStr(data.parentName, 1, 120)
+        && isOptStr(data, 'parentUid', 128)
+        && data.status in ['granted', 'pending', 'revoked']
+        && isOptStr(data, 'scope', 200)
+        && isStr(data.decidedAt, 8, 40)
+        && isOptStr(data, 'retentionPolicy', 120);
+    }
+
+    function isValidDevice(data) {
+      return data.keys().hasAll(['id', 'name', 'location', 'deviceType', 'isAuthorized'])
+        && data.keys().hasOnly(['id', 'name', 'location', 'deviceType', 'isAuthorized', 'lastSyncAt', 'pendingCount', 'appVersion'])
+        && isValidId(data.id)
+        && isStr(data.name, 2, 120)
+        && isStr(data.location, 2, 120)
+        && data.deviceType in ['Kiosk Tablet', 'Smartphone Petugas', 'Komputer Pos']
+        && data.isAuthorized is bool
+        && isOptStr(data, 'lastSyncAt', 40)
+        && (!('pendingCount' in data) || data.pendingCount is number)
+        && isOptStr(data, 'appVersion', 30);
+    }
+
+    function isValidLeaveRequest(data) {
+      return data.keys().hasAll(['id', 'studentId', 'studentName', 'classId', 'className', 'date', 'category', 'reason', 'status', 'createdAt'])
+        && data.keys().hasOnly(['id', 'studentId', 'studentName', 'classId', 'className', 'parentUid', 'parentName', 'date', 'category', 'reason', 'notes', 'attachmentName', 'status', 'reviewedBy', 'createdAt'])
+        && isValidId(data.id)
+        && isValidId(data.studentId)
+        && isStr(data.studentName, 1, 120)
+        && isValidId(data.classId)
+        && isStr(data.className, 1, 40)
+        && isOptStr(data, 'parentUid', 128)
+        && isOptStr(data, 'parentName', 120)
+        && isStr(data.date, 8, 16)
+        && data.category in ['Sakit', 'Izin keluarga', 'Keperluan khusus', 'Lainnya']
+        && isStr(data.reason, 3, 400)
+        && isOptStr(data, 'notes', 400)
+        && isOptStr(data, 'attachmentName', 160)
+        && data.status in ['Menunggu Persetujuan', 'Disetujui', 'Ditolak']
+        && isOptStr(data, 'reviewedBy', 120)
+        && isStr(data.createdAt, 8, 40);
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll(['id', 'audience', 'title', 'body', 'type', 'isRead', 'createdAt'])
+        && data.keys().hasOnly(['id', 'targetUid', 'audience', 'title', 'body', 'type', 'isRead', 'createdAt'])
+        && isValidId(data.id)
+        && isOptStr(data, 'targetUid', 128)
+        && data.audience in ['user', 'staff', 'all']
+        && isStr(data.title, 1, 140)
+        && isStr(data.body, 1, 500)
+        && data.type in ['checkin', 'checkout', 'absent', 'leave', 'sync', 'system']
+        && data.isRead is bool
+        && isStr(data.createdAt, 8, 40);
+    }
+
+    function isValidHoliday(data) {
+      return data.keys().hasAll(['id', 'date', 'name', 'type'])
+        && data.keys().hasOnly(['id', 'date', 'name', 'type', 'academicYearId'])
+        && isValidId(data.id)
+        && isStr(data.date, 8, 16)
+        && isStr(data.name, 2, 120)
+        && data.type in ['Libur Nasional', 'Cuti Bersama', 'Libur Sekolah', 'Kegiatan Sekolah']
+        && isOptStr(data, 'academicYearId', 128);
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll(['id', 'actorUid', 'actorName', 'action', 'createdAt'])
+        && data.keys().hasOnly(['id', 'actorUid', 'actorName', 'actorRole', 'action', 'target', 'detail', 'createdAt'])
+        && isValidId(data.id)
+        && isValidId(data.actorUid)
+        && isStr(data.actorName, 1, 120)
+        && isOptStr(data, 'actorRole', 40)
+        && isStr(data.action, 2, 120)
+        && isOptStr(data, 'target', 160)
+        && isOptStr(data, 'detail', 500)
+        && isStr(data.createdAt, 8, 40);
+    }
+
+    function isValidSystemSetting(data) {
+      return data.keys().hasAll(['id', 'schoolName', 'academicYearLabel', 'enableFaceRecognition', 'enableQrCode', 'enableManualAssist'])
+        && data.keys().hasOnly(['id', 'schoolName', 'academicYearLabel', 'enableFaceRecognition', 'enableQrCode', 'enableManualAssist', 'faceMatchThreshold', 'requireLiveness', 'maxOfflineSkewMinutes', 'offlineRetentionHours', 'whatsappEnabled', 'emailNotifEnabled', 'pwaVersion', 'seeded', 'updatedAt'])
+        && isValidId(data.id)
+        && isStr(data.schoolName, 2, 120)
+        && isStr(data.academicYearLabel, 3, 40)
+        && data.enableFaceRecognition is bool
+        && data.enableQrCode is bool
+        && data.enableManualAssist is bool
+        && (!('faceMatchThreshold' in data) || (data.faceMatchThreshold is number && data.faceMatchThreshold >= 0.4 && data.faceMatchThreshold <= 0.99))
+        && (!('requireLiveness' in data) || data.requireLiveness is bool)
+        && (!('maxOfflineSkewMinutes' in data) || data.maxOfflineSkewMinutes is number)
+        && (!('offlineRetentionHours' in data) || data.offlineRetentionHours is number)
+        && (!('whatsappEnabled' in data) || data.whatsappEnabled is bool)
+        && (!('emailNotifEnabled' in data) || data.emailNotifEnabled is bool)
+        && isOptStr(data, 'pwaVersion', 30)
+        && (!('seeded' in data) || data.seeded is bool)
+        && isOptStr(data, 'updatedAt', 40);
+    }
+
+    // 1. Admins collection
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && isVerified() && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
+      allow create, update, delete: if isValidId(uid) && isAdmin();
+    }
+
+    // 2. Users collection (PII strictly isolated to owner or admin)
+    match /users/{uid} {
+      allow get: if isValidId(uid) && isVerified() && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(uid) && isVerified() && isValidUser(incoming())
+        && incoming().uid == uid
+        && (
+          isAdmin() ||
+          (request.auth.uid == uid && incoming().role == 'orang_tua')
+        );
+      allow update: if isValidId(uid) && isVerified() && isValidUser(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && (
+          isAdmin() ||
+          (request.auth.uid == uid && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phone', 'notifPush', 'notifEmail', 'notifWhatsapp', 'updatedAt']))
+        );
+      allow delete: if isValidId(uid) && isAdmin();
+    }
+
+    // 3. Roles reference
+    match /roles/{roleId} {
+      allow get: if isValidId(roleId) && isVerified();
+      allow list: if isVerified();
+      allow create, update: if isValidId(roleId) && isAdmin() && isValidRole(incoming());
+      allow delete: if isValidId(roleId) && isAdmin();
+    }
+
+    // 4. Academic Years
+    match /academic_years/{yearId} {
+      allow get: if isValidId(yearId) && isVerified();
+      allow list: if isVerified();
+      allow create, update: if isValidId(yearId) && isAdmin() && isValidAcademicYear(incoming());
+      allow delete: if isValidId(yearId) && isAdmin();
+    }
+
+    // 5. Classes
+    match /classes/{classId} {
+      allow get: if isValidId(classId) && isVerified();
+      allow list: if isVerified();
+      allow create, update: if isValidId(classId) && isAdmin() && isValidClass(incoming());
+      allow delete: if isValidId(classId) && isAdmin();
+    }
+
+    // 6. Teachers (staff or admin only)
+    match /teachers/{teacherId} {
+      allow get: if isValidId(teacherId) && isStaff();
+      allow list: if isStaff();
+      allow create, update: if isValidId(teacherId) && isAdmin() && isValidTeacher(incoming());
+      allow delete: if isValidId(teacherId) && isAdmin();
+    }
+
+    // 7. Parents (PII restricted to owner or staff/admin)
+    match /parents/{parentId} {
+      allow get: if isValidId(parentId) && isVerified() && (isStaff() || existing().userUid == request.auth.uid);
+      allow list: if isStaff() || (isVerified() && existing().userUid == request.auth.uid);
+      allow create, update: if isValidId(parentId) && isAdmin() && isValidParent(incoming());
+      allow delete: if isValidId(parentId) && isAdmin();
+    }
+
+    // 8. Students (scoped to staff or verified parent owner)
+    match /students/{studentId} {
+      allow get: if isValidId(studentId) && isVerified() && (isStaff() || existing().parentUid == request.auth.uid);
+      allow list: if isStaff() || (isVerified() && existing().parentUid == request.auth.uid);
+      allow create: if isValidId(studentId) && isAdmin() && isValidStudent(incoming());
+      allow update: if isValidId(studentId) && isVerified() && isValidStudent(incoming()) && (
+        isAdmin() ||
+        (isOperator() && incoming().diff(existing()).affectedKeys().hasOnly(['faceRegistered', 'biometricConsent', 'qrRegistered', 'qrTokenId']))
+      );
+      allow delete: if isValidId(studentId) && isAdmin();
+    }
+
+    // 9. Attendance Schedules
+    match /attendance_schedules/{scheduleId} {
+      allow get: if isValidId(scheduleId) && isVerified();
+      allow list: if isVerified();
+      allow create, update: if isValidId(scheduleId) && isAdmin() && isValidSchedule(incoming());
+      allow delete: if isValidId(scheduleId) && isAdmin();
+    }
+
+    // 10. Attendance Records (immutable identity fields for operators)
+    match /attendance_records/{recordId} {
+      allow get: if isValidId(recordId) && isVerified() && (isStaff() || existing().parentUid == request.auth.uid);
+      allow list: if isStaff() || (isVerified() && existing().parentUid == request.auth.uid);
+      allow create: if isValidId(recordId) && isVerified() && isValidAttendanceRecord(incoming()) && (isAdmin() || isOperator());
+      allow update: if isValidId(recordId) && isVerified() && isValidAttendanceRecord(incoming()) && (
+        isAdmin() ||
+        (isOperator()
+          && incoming().id == existing().id
+          && incoming().studentId == existing().studentId
+          && incoming().date == existing().date
+          && incoming().diff(existing()).affectedKeys().hasOnly(['checkInTime', 'checkOutTime', 'checkInMethod', 'checkOutMethod', 'status', 'checkoutStatus', 'lateMinutes', 'deviceId', 'syncStatus', 'notes', 'updatedAt']))
+      );
+      allow delete: if isValidId(recordId) && isAdmin();
+    }
+
+    // 11. Attendance Transactions (UUID idempotency log)
+    match /attendance_transactions/{txId} {
+      allow get: if isValidId(txId) && isVerified() && (isStaff() || existing().parentUid == request.auth.uid);
+      allow list: if isStaff() || (isVerified() && existing().parentUid == request.auth.uid);
+      allow create: if isValidId(txId) && isVerified() && isValidTransaction(incoming()) && (isAdmin() || isOperator() || isTeacher());
+      allow update: if isValidId(txId) && isVerified() && isValidTransaction(incoming()) && (
+        isAdmin() ||
+        (isOperator() && incoming().diff(existing()).affectedKeys().hasOnly(['syncStatus', 'conflictReason', 'notes', 'serverTimestamp']))
+      );
+      allow delete: if isValidId(txId) && isAdmin();
+    }
+
+    // 12. Offline Sync Logs
+    match /offline_sync_logs/{logId} {
+      allow get: if isValidId(logId) && isStaff();
+      allow list: if isStaff();
+      allow create: if isValidId(logId) && isVerified() && isValidSyncLog(incoming()) && (isAdmin() || isOperator());
+      allow update, delete: if isValidId(logId) && isAdmin();
+    }
+
+    // 13. QR Codes (opaque signed tokens)
+    match /qr_codes/{qrId} {
+      allow get: if isValidId(qrId) && isVerified() && (isStaff() || existing().parentUid == request.auth.uid);
+      allow list: if isStaff() || (isVerified() && existing().parentUid == request.auth.uid);
+      allow create, update: if isValidId(qrId) && isVerified() && isValidQrCode(incoming()) && (isAdmin() || isOperator());
+      allow delete: if isValidId(qrId) && isAdmin();
+    }
+
+    // 14. Face Templates (strictly isolated biometric store + requires granted consent)
+    match /face_templates/{templateId} {
+      allow get: if isValidId(templateId) && (isAdmin() || isOperator());
+      allow list: if isAdmin() || isOperator();
+      allow create, update: if isValidId(templateId) && isValidFaceTemplate(incoming())
+        && (isAdmin() || isOperator())
+        && exists(/databases/$(database)/documents/biometric_consents/$(incoming().consentId))
+        && get(/databases/$(database)/documents/biometric_consents/$(incoming().consentId)).data.status == 'granted';
+      allow delete: if isValidId(templateId) && (isAdmin() || isOperator());
+    }
+
+    // 15. Biometric Consents (split create/update so existing() is never null)
+    match /biometric_consents/{consentId} {
+      allow get: if isValidId(consentId) && isVerified() && (isAdmin() || isOperator() || existing().parentUid == request.auth.uid);
+      allow list: if isAdmin() || isOperator() || (isVerified() && existing().parentUid == request.auth.uid);
+      allow create: if isValidId(consentId) && isVerified() && isValidConsent(incoming()) && (isAdmin() || isOperator());
+      allow update: if isValidId(consentId) && isVerified() && isValidConsent(incoming()) && (
+        isAdmin() ||
+        isOperator() ||
+        (existing().parentUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'decidedAt']))
+      );
+      allow delete: if isValidId(consentId) && isAdmin();
+    }
+
+    // 16. Attendance Devices
+    match /attendance_devices/{deviceId} {
+      allow get: if isValidId(deviceId) && isStaff();
+      allow list: if isStaff();
+      allow create: if isValidId(deviceId) && isAdmin() && isValidDevice(incoming());
+      allow update: if isValidId(deviceId) && isValidDevice(incoming()) && (
+        isAdmin() ||
+        (isOperator() && incoming().diff(existing()).affectedKeys().hasOnly(['lastSyncAt', 'pendingCount']))
+      );
+      allow delete: if isValidId(deviceId) && isAdmin();
+    }
+
+    // 17. Leave Requests (Izin & Sakit)
+    match /leave_requests/{leaveId} {
+      allow get: if isValidId(leaveId) && isVerified() && (isStaff() || existing().parentUid == request.auth.uid);
+      allow list: if isStaff() || (isVerified() && existing().parentUid == request.auth.uid);
+      allow create: if isValidId(leaveId) && isVerified() && isValidLeaveRequest(incoming()) && (
+        isAdmin() ||
+        isOperator() ||
+        (incoming().parentUid == request.auth.uid && incoming().status == 'Menunggu Persetujuan')
+      );
+      allow update: if isValidId(leaveId) && isVerified() && isValidLeaveRequest(incoming()) && (
+        isAdmin() ||
+        ((isOperator() || isTeacher()) && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewedBy', 'notes']))
+      );
+      allow delete: if isValidId(leaveId) && isAdmin();
+    }
+
+    // 18. Notifications
+    match /notifications/{notifId} {
+      allow get: if isValidId(notifId) && isVerified() && (
+        isAdmin() ||
+        existing().targetUid == request.auth.uid ||
+        existing().audience == 'all' ||
+        (existing().audience == 'staff' && isStaff())
+      );
+      allow list: if isAdmin() ||
+        (isVerified() && existing().targetUid == request.auth.uid) ||
+        (isVerified() && existing().audience == 'all') ||
+        (isStaff() && existing().audience == 'staff');
+      allow create: if isValidId(notifId) && isVerified() && isValidNotification(incoming()) && (isAdmin() || isOperator() || isTeacher());
+      allow update: if isValidId(notifId) && isVerified() && isValidNotification(incoming()) && (
+        isAdmin() ||
+        (existing().targetUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['isRead']))
+      );
+      allow delete: if isValidId(notifId) && isAdmin();
+    }
+
+    // 19. Holidays
+    match /holidays/{holidayId} {
+      allow get: if isValidId(holidayId) && isVerified();
+      allow list: if isVerified();
+      allow create, update: if isValidId(holidayId) && isAdmin() && isValidHoliday(incoming());
+      allow delete: if isValidId(holidayId) && isAdmin();
+    }
+
+    // 20. Audit Logs (append-only)
+    match /audit_logs/{auditId} {
+      allow get: if isValidId(auditId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(auditId) && isVerified() && isValidAuditLog(incoming())
+        && incoming().actorUid == request.auth.uid;
+      allow update, delete: if false;
+    }
+
+    // 21. System Settings
+    match /system_settings/{settingId} {
+      allow get: if isValidId(settingId) && isVerified();
+      allow list: if isVerified();
+      allow create, update: if isValidId(settingId) && isAdmin() && isValidSystemSetting(incoming());
+      allow delete: if isValidId(settingId) && isAdmin();
+    }
+  }
+}
