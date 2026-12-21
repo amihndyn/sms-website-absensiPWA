@@ -40,6 +40,7 @@ export const BiometricsView: React.FC<Props> = ({
   const activeRef = useRef(false);
   const [camError, setCamError] = useState('');
   const [camReady, setCamReady] = useState(false);
+  const [saving, setSaving] = useState(false);
 
   const stopCam = () => {
     activeRef.current = false;
@@ -94,7 +95,8 @@ export const BiometricsView: React.FC<Props> = ({
   };
 
   const handleCaptureSample = async () => {
-    if (!videoRef.current || !canvasRef.current || !enrollingStudent) return;
+    if (!videoRef.current || !canvasRef.current || !enrollingStudent || saving) return;
+    setCamError('');
     const res = analyzeFaceFrame(videoRef.current, canvasRef.current);
     setQuality(res.qualityScore);
     if (!res.detected) {
@@ -108,11 +110,28 @@ export const BiometricsView: React.FC<Props> = ({
 
     if (cnt >= 3) {
       const consent = consents.find((c) => c.studentId === enrollingStudent.id && c.status === 'granted');
-      if (!consent) return;
-      const avg = averageDescriptors(samplesRef.current);
-      await onSaveFaceTemplate(enrollingStudent, consent.id, avg, res.qualityScore);
-      stopCam();
-      setEnrollingStudent(null);
+      if (!consent) {
+        setCamError('Persetujuan biometrik aktif tidak ditemukan. Setujui izin siswa terlebih dahulu.');
+        samplesRef.current = [];
+        setCapturedCount(0);
+        return;
+      }
+      setSaving(true);
+      setCaptureMsg('Menyimpan template wajah ke database...');
+      try {
+        const avg = averageDescriptors(samplesRef.current);
+        await onSaveFaceTemplate(enrollingStudent, consent.id, avg, res.qualityScore);
+        stopCam();
+        setEnrollingStudent(null);
+      } catch {
+        setCamError(
+          'Gagal menyimpan template wajah ke server. Pastikan koneksi stabil dan email akun sudah terverifikasi.'
+        );
+        samplesRef.current = [];
+        setCapturedCount(0);
+      } finally {
+        setSaving(false);
+      }
     }
   };
 
@@ -335,12 +354,12 @@ export const BiometricsView: React.FC<Props> = ({
               )}
               <button
                 type="button"
-                disabled={!!camError}
+                disabled={!!camError || saving}
                 onClick={handleCaptureSample}
                 className="w-full inline-flex items-center justify-center gap-2 py-2.5 rounded-lg bg-[#243B64] text-white text-xs font-medium hover:bg-[#1B2D4D] disabled:opacity-40 cursor-pointer"
               >
                 <Camera className="h-4 w-4" />
-                <span>Ambil Sampel Wajah ({capturedCount}/3)</span>
+                <span>{saving ? 'Menyimpan Template...' : `Ambil Sampel Wajah (${capturedCount}/3)`}</span>
               </button>
               <p className="text-[11px] text-[#5F6672] text-center">
                 Hanya vektor numerik 128-dimensi yang disimpan; foto mentah langsung dibuang.

@@ -8,7 +8,9 @@ interface BeforeInstallPromptEvent extends Event {
 export type DevicePlatform = 'ios' | 'android' | 'desktop';
 
 export function usePWAInstall() {
-  const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+  const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(
+    () => (typeof window !== 'undefined' && window.__deferredInstallPrompt) || null
+  );
   const [isInstalled, setIsInstalled] = useState(false);
   const [platform, setPlatform] = useState<DevicePlatform>('desktop');
 
@@ -23,13 +25,20 @@ export function usePWAInstall() {
     else if (/android/.test(ua)) setPlatform('android');
     else setPlatform('desktop');
 
+    if (window.__deferredInstallPrompt) {
+      setDeferredPrompt(window.__deferredInstallPrompt);
+    }
+
     const handleBeforeInstallPrompt = (e: Event) => {
       e.preventDefault();
-      setDeferredPrompt(e as BeforeInstallPromptEvent);
+      const ev = e as BeforeInstallPromptEvent;
+      window.__deferredInstallPrompt = ev;
+      setDeferredPrompt(ev);
     };
 
     const handleAppInstalled = () => {
       setIsInstalled(true);
+      window.__deferredInstallPrompt = undefined;
       setDeferredPrompt(null);
     };
 
@@ -41,20 +50,26 @@ export function usePWAInstall() {
     };
   }, []);
 
-  const install = async (): Promise<boolean> => {
-    if (!deferredPrompt) return false;
-    await deferredPrompt.prompt();
-    const { outcome } = await deferredPrompt.userChoice;
-    if (outcome === 'accepted') {
-      setIsInstalled(true);
+  const install = async (): Promise<'accepted' | 'dismissed' | 'unavailable'> => {
+    const promptEvent = deferredPrompt || window.__deferredInstallPrompt;
+    if (!promptEvent) return 'unavailable';
+    try {
+      await promptEvent.prompt();
+      const { outcome } = await promptEvent.userChoice;
+      window.__deferredInstallPrompt = undefined;
       setDeferredPrompt(null);
-      return true;
+      if (outcome === 'accepted') {
+        setIsInstalled(true);
+        return 'accepted';
+      }
+      return 'dismissed';
+    } catch {
+      return 'unavailable';
     }
-    return false;
   };
 
   return {
-    isInstallable: !!deferredPrompt,
+    isInstallable: !!(deferredPrompt || (typeof window !== 'undefined' && window.__deferredInstallPrompt)),
     isInstalled,
     platform,
     isIOS: platform === 'ios',

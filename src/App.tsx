@@ -562,38 +562,51 @@ export default function App() {
     notes?: string;
     studentToken?: string;
   }) => {
-    const result = await recordAttendanceTransaction({
-      ...params,
-      schedule,
-      deviceId: deviceIdRef.current,
-      isOnline,
-      canWriteServer: !!fbUser && (actualRole === 'admin' || actualRole === 'operator'),
-      operatorUid: fbUser?.uid,
-      maxSkewMinutes: settings.maxOfflineSkewMinutes ?? 15,
-      offlineRetentionHours: settings.offlineRetentionHours ?? 72,
-    });
-    await refreshOfflineState();
-    if (result.record) {
-      setRecords((prev) => {
-        const idx = prev.findIndex((r) => r.id === result.record!.id);
-        if (idx >= 0) {
-          const copy = [...prev];
-          copy[idx] = result.record!;
-          return copy;
-        }
-        return [result.record!, ...prev];
+    try {
+      const result = await recordAttendanceTransaction({
+        ...params,
+        schedule,
+        deviceId: deviceIdRef.current,
+        isOnline,
+        canWriteServer:
+          !!fbUser &&
+          fbUser.emailVerified &&
+          (actualRole === 'admin' || actualRole === 'operator'),
+        operatorUid: fbUser?.uid,
+        maxSkewMinutes: settings.maxOfflineSkewMinutes ?? 15,
+        offlineRetentionHours: settings.offlineRetentionHours ?? 72,
       });
+      await refreshOfflineState();
+      if (result.record) {
+        setRecords((prev) => {
+          const idx = prev.findIndex((r) => r.id === result.record!.id);
+          if (idx >= 0) {
+            const copy = [...prev];
+            copy[idx] = result.record!;
+            return copy;
+          }
+          return [result.record!, ...prev];
+        });
+      }
+      pushToast(
+        result.mode === 'offline_queued'
+          ? 'Disimpan di antrean offline'
+          : result.mode === 'needs_review'
+          ? 'Transaksi perlu pemeriksaan'
+          : 'Absensi tercatat',
+        result.message,
+        result.mode === 'needs_review' ? 'warning' : 'info'
+      );
+      return result;
+    } catch (err) {
+      console.error('Attendance save error:', err);
+      pushToast(
+        'Gagal menyimpan absensi',
+        'Periksa koneksi internet, verifikasi email, atau hak akses akun Anda.',
+        'error'
+      );
+      throw err;
     }
-    pushToast(
-      result.mode === 'offline_queued'
-        ? 'Disimpan di antrean offline'
-        : result.mode === 'needs_review'
-        ? 'Transaksi perlu pemeriksaan'
-        : 'Absensi tercatat',
-      result.message,
-      result.mode === 'needs_review' ? 'warning' : 'info'
-    );
-    return result;
   };
 
   const handleCorrectRecord = async (
@@ -765,26 +778,36 @@ export default function App() {
     descriptor: number[],
     qualityScore: number
   ) => {
-    const id = `ft_${student.id}`;
-    const tpl: FaceTemplate = {
-      id,
-      studentId: student.id,
-      descriptor,
-      algorithmVersion: 'ALIKHLAS_HOG_LBP_128_V1',
-      sampleCount: 3,
-      qualityScore,
-      consentId,
-      retentionUntil: '2028-07-31T23:59:59.000Z',
-      updatedAt: new Date().toISOString(),
-    };
-    await setDoc(doc(db, 'face_templates', id), tpl);
-    await updateDoc(doc(db, 'students', student.id), { faceRegistered: true });
-    setFaceTemplates((prev) => [...prev.filter((f) => f.studentId !== student.id), tpl]);
-    setStudents((prev) =>
-      prev.map((s) => (s.id === student.id ? { ...s, faceRegistered: true } : s))
-    );
-    await logAudit('Daftar Wajah', student.fullName, `Template 128d tersimpan (kualitas ${qualityScore}%).`);
-    pushToast('Wajah terdaftar', `Template biometrik ${student.fullName} berhasil disimpan.`, 'info');
+    try {
+      const id = `ft_${student.id}`;
+      const tpl: FaceTemplate = {
+        id,
+        studentId: student.id,
+        descriptor,
+        algorithmVersion: 'ALIKHLAS_HOG_LBP_128_V1',
+        sampleCount: 3,
+        qualityScore,
+        consentId,
+        retentionUntil: '2028-07-31T23:59:59.000Z',
+        updatedAt: new Date().toISOString(),
+      };
+      await setDoc(doc(db, 'face_templates', id), tpl);
+      await updateDoc(doc(db, 'students', student.id), { faceRegistered: true });
+      setFaceTemplates((prev) => [...prev.filter((f) => f.studentId !== student.id), tpl]);
+      setStudents((prev) =>
+        prev.map((s) => (s.id === student.id ? { ...s, faceRegistered: true } : s))
+      );
+      await logAudit('Daftar Wajah', student.fullName, `Template 128d tersimpan (kualitas ${qualityScore}%).`);
+      pushToast('Wajah terdaftar', `Template biometrik ${student.fullName} berhasil disimpan.`, 'info');
+    } catch (err) {
+      console.error('Save face template error:', err);
+      pushToast(
+        'Gagal menyimpan template wajah',
+        'Pastikan persetujuan biometrik aktif dan email akun sudah terverifikasi.',
+        'error'
+      );
+      throw err;
+    }
   };
 
   const handleDeleteFaceTemplate = async (student: Student) => {
@@ -998,7 +1021,9 @@ export default function App() {
 
         {!sidebarCollapsed && (
           <div className="p-4 border-t border-[#E2E5EA] space-y-2">
-            <PWAInstallButton />
+            <PWAInstallButton
+              onUnavailable={(msg) => pushToast('Install Aplikasi', msg, 'info')}
+            />
             <p className="text-[11px] text-[#5F6672]">
               Tahun Ajaran {settings.academicYearLabel}
             </p>
@@ -1011,14 +1036,6 @@ export default function App() {
         {/* Clean Compact Topbar */}
         <header className="h-14 md:h-16 bg-white border-b border-[#E2E5EA] px-4 md:px-6 flex items-center justify-between gap-4 sticky top-0 z-30">
           <div className="flex items-center gap-2.5 min-w-0">
-            <button
-              type="button"
-              onClick={() => setMobileMenuOpen(true)}
-              className="md:hidden p-2 -ml-1.5 rounded-lg text-[#243B64] hover:bg-[#F5F0E6] shrink-0 cursor-pointer"
-              aria-label="Buka menu navigasi"
-            >
-              <Menu className="h-5 w-5" />
-            </button>
             <img
               src={CREST_IMG}
               alt="Logo Al Ikhlas"
@@ -1192,6 +1209,14 @@ export default function App() {
               onRecordAttendance={handleRecordAttendance}
               onGoToDashboard={
                 fbUser && isStaffRole ? () => setRoute('dashboard') : undefined
+              }
+              onGoToMonitoring={
+                fbUser && isStaffRole ? () => setRoute('absensi') : undefined
+              }
+              onGoToOffline={
+                fbUser && (effectiveRole === 'admin' || effectiveRole === 'operator')
+                  ? () => setRoute('offline')
+                  : undefined
               }
             />
           )}
@@ -1524,7 +1549,12 @@ export default function App() {
             </nav>
 
             <div className="p-4 border-t border-[#E2E5EA] space-y-3 shrink-0">
-              <PWAInstallButton />
+              <PWAInstallButton
+                onUnavailable={(msg) => {
+                  setMobileMenuOpen(false);
+                  pushToast('Install Aplikasi', msg, 'info');
+                }}
+              />
               {fbUser ? (
                 <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#E2E5EA]">
                   <div className="min-w-0">

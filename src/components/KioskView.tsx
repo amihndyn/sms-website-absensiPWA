@@ -51,6 +51,8 @@ interface Props {
     studentToken?: string;
   }) => Promise<SubmitAttendanceResult>;
   onGoToDashboard?: () => void;
+  onGoToMonitoring?: () => void;
+  onGoToOffline?: () => void;
 }
 
 type ActiveModal = 'none' | 'face' | 'qr' | 'manual' | 'qr_list';
@@ -67,6 +69,8 @@ export const KioskView: React.FC<Props> = ({
   onSyncNow,
   onRecordAttendance,
   onGoToDashboard,
+  onGoToMonitoring,
+  onGoToOffline,
 }) => {
   const [now, setNow] = useState(new Date());
   const [attendanceType, setAttendanceType] = useState<'check_in' | 'check_out'>('check_in');
@@ -287,19 +291,27 @@ export const KioskView: React.FC<Props> = ({
             const student = students.find((s) => s.id === matched.template?.studentId);
             if (student) {
               const conf = Math.round(matched.score * 100);
-              const submitRes = await onRecordAttendance({
-                student,
-                attendanceType,
-                method: 'face',
-                confidenceScore: conf,
-                notes: `Liveness OK (${liveCheck.variance})`,
-              });
-              setLastResult({
-                studentName: student.fullName,
-                className: student.className,
-                result: submitRes,
-              });
-              closeModal();
+              try {
+                const submitRes = await onRecordAttendance({
+                  student,
+                  attendanceType,
+                  method: 'face',
+                  confidenceScore: conf,
+                  notes: `Liveness OK (${liveCheck.variance})`,
+                });
+                setLastResult({
+                  studentName: student.fullName,
+                  className: student.className,
+                  result: submitRes,
+                });
+                closeModal();
+              } catch {
+                samplesRef.current = [];
+                setCameraError(
+                  'Wajah cocok, tetapi gagal menyimpan absensi ke server. Periksa koneksi, verifikasi email, atau gunakan Bantuan Petugas.'
+                );
+                scanBusyRef.current = false;
+              }
               return;
             }
           } else {
@@ -643,13 +655,33 @@ export const KioskView: React.FC<Props> = ({
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={() => setLastResult(null)}
-            className="text-xs font-medium text-[#5F6672] hover:text-[#243B64] px-3 py-1.5 rounded-lg hover:bg-black/5 self-end sm:self-center cursor-pointer"
-          >
-            Tutup
-          </button>
+          <div className="flex items-center gap-2 self-end sm:self-center shrink-0">
+            {lastResult.result.mode === 'offline_queued' && onGoToOffline && (
+              <button
+                type="button"
+                onClick={onGoToOffline}
+                className="text-xs font-medium text-[#243B64] border border-[#C6A66B] bg-white px-3 py-1.5 rounded-lg hover:bg-[#EFE3CA] cursor-pointer whitespace-nowrap"
+              >
+                Lihat Antrean
+              </button>
+            )}
+            {lastResult.result.mode !== 'offline_queued' && onGoToMonitoring && (
+              <button
+                type="button"
+                onClick={onGoToMonitoring}
+                className="text-xs font-medium text-[#243B64] border border-[#243B64]/30 bg-white px-3 py-1.5 rounded-lg hover:bg-[#E9EEF5] cursor-pointer whitespace-nowrap"
+              >
+                Lihat di Monitoring
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setLastResult(null)}
+              className="text-xs font-medium text-[#5F6672] hover:text-[#243B64] px-3 py-1.5 rounded-lg hover:bg-black/5 cursor-pointer"
+            >
+              Tutup
+            </button>
+          </div>
         </div>
       )}
 
