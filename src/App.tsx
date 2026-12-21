@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   onAuthStateChanged,
-  signInWithPopup,
+  sendEmailVerification,
   signOut,
   type User as FirebaseUser,
 } from 'firebase/auth';
@@ -41,7 +41,6 @@ import {
   auth,
   BOOTSTRAPPED_ADMIN_EMAIL,
   db,
-  googleProvider,
   testConnection,
 } from './lib/firebase';
 import { generateOpaqueQrToken, getOrCreateDeviceId, safeId } from './lib/crypto';
@@ -56,6 +55,7 @@ import {
 import { DEFAULT_SCHEDULE, DEFAULT_SETTINGS, seedInitialSchoolData } from './lib/seedData';
 import { recordAttendanceTransaction, synchronizeOfflineQueue } from './lib/syncEngine';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
+import { AuthModal } from './components/AuthModal';
 import { PWAInstallButton } from './components/PWAInstallModal';
 import { KioskView } from './components/KioskView';
 import { DashboardView } from './components/DashboardView';
@@ -120,6 +120,8 @@ export default function App() {
   const [fbUser, setFbUser] = useState<FirebaseUser | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [previewRole, setPreviewRole] = useState<UserRole | null>(null);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [resendingVerification, setResendingVerification] = useState(false);
 
   // Navigation & UI
   const [route, setRoute] = useState<AppRoute>('kiosk');
@@ -179,6 +181,38 @@ export default function App() {
     refreshOfflineState();
   }, [refreshOfflineState]);
 
+  const hydrateProfile = useCallback(async (user: FirebaseUser) => {
+    if (!user.emailVerified) {
+      setProfile(null);
+      return;
+    }
+    const isBootAdmin = user.email?.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase();
+    const userRef = doc(db, 'users', user.uid);
+    const snap = await getDoc(userRef);
+    const nowIso = new Date().toISOString();
+    if (snap.exists()) {
+      setProfile(snap.data() as UserProfile);
+    } else {
+      const initialProfile: UserProfile = {
+        uid: user.uid,
+        email: user.email || '',
+        displayName: user.displayName || user.email?.split('@')[0] || 'Pengguna',
+        role: isBootAdmin ? 'admin' : 'orang_tua',
+        isActive: true,
+        notifPush: true,
+        notifEmail: true,
+        notifWhatsapp: false,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      await setDoc(userRef, initialProfile);
+      if (isBootAdmin) {
+        await setDoc(doc(db, 'admins', user.uid), initialProfile);
+      }
+      setProfile(initialProfile);
+    }
+  }, []);
+
   // Auth listener & profile hydration
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (user) => {
@@ -190,32 +224,7 @@ export default function App() {
         return;
       }
       try {
-        const isBootAdmin =
-          user.emailVerified && user.email?.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase();
-        const userRef = doc(db, 'users', user.uid);
-        const snap = await getDoc(userRef);
-        const nowIso = new Date().toISOString();
-        if (snap.exists()) {
-          setProfile(snap.data() as UserProfile);
-        } else {
-          const initialProfile: UserProfile = {
-            uid: user.uid,
-            email: user.email || '',
-            displayName: user.displayName || user.email?.split('@')[0] || 'Pengguna',
-            role: isBootAdmin ? 'admin' : 'orang_tua',
-            isActive: true,
-            notifPush: true,
-            notifEmail: true,
-            notifWhatsapp: false,
-            createdAt: nowIso,
-            updatedAt: nowIso,
-          };
-          await setDoc(userRef, initialProfile);
-          if (isBootAdmin) {
-            await setDoc(doc(db, 'admins', user.uid), initialProfile);
-          }
-          setProfile(initialProfile);
-        }
+        await hydrateProfile(user);
       } catch (err) {
         console.error('Auth profile error:', err);
       } finally {
@@ -223,7 +232,7 @@ export default function App() {
       }
     });
     return unsub;
-  }, []);
+  }, [hydrateProfile]);
 
   const actualRole: UserRole = profile?.role || 'orang_tua';
   const effectiveRole: UserRole = actualRole === 'admin' && previewRole ? previewRole : actualRole;
@@ -455,12 +464,34 @@ export default function App() {
     return () => document.removeEventListener('visibilitychange', onVisible);
   }, [isOnline, fbUser, isStaffRole, refreshOfflineState]);
 
-  const handleSignIn = async () => {
+  const handleSignIn = () => {
+    setAuthModalOpen(true);
+  };
+
+  const handleResendVerification = async () => {
+    if (!auth.currentUser) return;
+    setResendingVerification(true);
     try {
-      await signInWithPopup(auth, googleProvider);
-      pushToast('Berhasil masuk', 'Selamat datang di SD Islam Al Ikhlas.', 'info');
+      await sendEmailVerification(auth.currentUser);
+      pushToast('Email verifikasi terkirim', 'Periksa kotak masuk atau folder spam email Anda.', 'info');
     } catch {
-      pushToast('Gagal masuk', 'Jendela autentikasi ditutup atau diblokir browser.', 'error');
+      pushToast('Gagal mengirim email', 'Tunggu beberapa menit sebelum mengirim ulang.', 'warning');
+    } finally {
+      setResendingVerification(false);
+    }
+  };
+
+  const handleCheckVerification = async () => {
+    if (!auth.currentUser) return;
+    await auth.currentUser.reload();
+    await auth.currentUser.getIdToken(true);
+    const refreshed = auth.currentUser;
+    setFbUser(refreshed);
+    if (refreshed.emailVerified) {
+      await hydrateProfile(refreshed);
+      pushToast('Email terverifikasi', 'Akses database akun Anda kini aktif.', 'info');
+    } else {
+      pushToast('Belum terverifikasi', 'Klik tautan verifikasi di email Anda terlebih dahulu.', 'warning');
     }
   };
 
@@ -1012,6 +1043,32 @@ export default function App() {
           </div>
         </header>
 
+        {/* Email Verification Notice for Email/Password accounts */}
+        {fbUser && !fbUser.emailVerified && (
+          <div className="bg-[#F7F1E4] border-b border-[#C6A66B] px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs text-[#30343B]">
+            <span>
+              Email <strong>{fbUser.email}</strong> belum terverifikasi. Verifikasi email diperlukan untuk mengakses database.
+            </span>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                disabled={resendingVerification}
+                onClick={handleResendVerification}
+                className="px-3 py-1 rounded-md border border-[#C6A66B] bg-white text-[#243B64] font-medium cursor-pointer disabled:opacity-50"
+              >
+                {resendingVerification ? 'Mengirim...' : 'Kirim Ulang'}
+              </button>
+              <button
+                type="button"
+                onClick={handleCheckVerification}
+                className="px-3 py-1 rounded-md bg-[#243B64] text-white font-medium cursor-pointer"
+              >
+                Saya Sudah Verifikasi
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Mandatory Exact Offline Banner */}
         {!isOnline && (
           <div className="bg-[#F7F1E4] border-b border-[#C6A66B] px-4 py-2.5 flex items-center justify-center gap-2 text-xs text-[#937238] font-medium text-center">
@@ -1290,6 +1347,13 @@ export default function App() {
           })}
         </div>
       </nav>
+
+      {authModalOpen && (
+        <AuthModal
+          onClose={() => setAuthModalOpen(false)}
+          onSuccess={(msg) => pushToast('Autentikasi', msg, 'info')}
+        />
+      )}
 
       <ToastStack
         toasts={toasts}
